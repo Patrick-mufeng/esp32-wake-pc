@@ -13,7 +13,8 @@ if not exist "%CSC%" (
     /reference:System.Drawing.dll ^
     /win32icon:"%~dp0moon.ico" ^
     /out:"%~dp0bin\SleepNow.exe" ^
-    "%~dp0src\SleepNow.cs"
+    "%~dp0src\SleepNow.cs" ^
+    "%~dp0src\Ui.cs"
 
 if errorlevel 1 (
     echo ±‡“Î ß∞‹

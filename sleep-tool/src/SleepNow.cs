@@ -40,34 +40,8 @@ internal static class SleepNow
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AttachConsole(int processId);
 
-    // 让标题栏也用深色，跟窗体配色统一（Win10 1809+ / Win11）
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19;
-    private const int DWMWA_CAPTION_COLOR = 35;
-
-    // 把窗体标题栏染成指定深色。旧系统不支持时静默跳过，不影响功能。
-    private static void ApplyDarkTitleBar(Form f)
-    {
-        try
-        {
-            int on = 1;
-            if (DwmSetWindowAttribute(f.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                                      ref on, sizeof(int)) != 0)
-            {
-                DwmSetWindowAttribute(f.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD,
-                                      ref on, sizeof(int));
-            }
-        }
-        catch { }
-    }
-
     private const int ATTACH_PARENT_PROCESS = -1;
     private const uint MB_ICONERROR = 0x00000010;
-    private const uint MB_ICONQUESTION = 0x00000020;
-    private const uint MB_YESNO = 0x00000004;
 
     // 选择窗里提供的预设时长（分钟）。0 = 立即。
     private static readonly int[] Presets = { 5, 10, 15, 30, 60 };
@@ -210,105 +184,191 @@ internal static class SleepNow
         // 注意：这里不能调 Application.EnableVisualStyles / SetCompatibleTextRenderingDefault。
         // 那两句已在 Main 开头调过，重复调用会抛异常（踩过）。
 
-        int result = -1;
+        int result = -1;   // -1 = 用户取消
 
-        using (var f = new Form())
+        using (var f = new BorderlessForm())
         {
             f.Text = "SleepNow";
-            f.FormBorderStyle = FormBorderStyle.FixedDialog;
-            f.MaximizeBox = false;
-            f.MinimizeBox = false;
-            f.StartPosition = FormStartPosition.CenterScreen;
-            f.ClientSize = new Size(330, 300);
-            f.BackColor = Color.FromArgb(24, 27, 35);
-            f.ForeColor = Color.FromArgb(232, 230, 227);
-            f.Font = new Font("Microsoft YaHei UI", 9.5f);
+            f.ClientSize = new Size(376, 452);
+            f.TopMost = true;
             try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            var head = new Label();
-            head.Text = "什么时候睡？";
-            head.Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold);
-            head.AutoSize = true;
-            head.Location = new Point(22, 18);
-            f.Controls.Add(head);
+            // ---- 关闭按钮（右上角小叉）----
+            var close = new RoundButton();
+            close.Text = "✕";
+            close.Font = Theme.F(9f);
+            close.ForeColor = Theme.TextFaint;
+            close.Size = new Size(30, 30);
+            close.Location = new Point(f.ClientSize.Width - 38, 12);
+            close.Radius = 15;
+            close.Click += delegate { f.Close(); };
+            f.Controls.Add(close);
 
-            var sub = new Label();
-            sub.Text = g_hibernate ? "将进入休眠 (S4)" : "将进入睡眠 (S3)";
-            sub.ForeColor = Color.FromArgb(130, 140, 160);
-            sub.AutoSize = true;
-            sub.Location = new Point(24, 52);
-            f.Controls.Add(sub);
+            // ---- 标题 ----
+            var title = new Label();
+            title.Text = "什么时候睡？";
+            title.Font = Theme.F(17f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.AutoSize = true;
+            title.BackColor = Color.Transparent;
+            title.Location = new Point(28, 24);
+            f.Controls.Add(title);
 
-            int y = 82;
+            var subtitle = new Label();
+            subtitle.Text = g_hibernate ? "进入休眠 · 写入硬盘，断电不丢状态" : "进入睡眠 · 随时可以唤醒";
+            subtitle.Font = Theme.F(9f);
+            subtitle.ForeColor = Theme.TextDim;
+            subtitle.AutoSize = true;
+            subtitle.BackColor = Color.Transparent;
+            subtitle.Location = new Point(30, 58);
+            f.Controls.Add(subtitle);
 
-            // 「N 分钟后」预设按钮，两列布局
-            for (int i = 0; i < Presets.Length; i++)
-            {
-                int mins = Presets[i];
-                var b = MakeButton(mins + " 分钟后", 24 + (i % 2) * 143, y + (i / 2) * 44, 136, 38);
-                int captured = mins;
-                b.Click += delegate
-                {
-                    result = captured * 60;
-                    f.Close();
-                };
-                f.Controls.Add(b);
-            }
-            y += ((Presets.Length + 1) / 2) * 44;
+            // ---- 分隔线 ----
+            var sep1 = new Panel();
+            sep1.BackColor = Theme.Line;
+            sep1.Location = new Point(28, 88);
+            sep1.Size = new Size(320, 1);
+            f.Controls.Add(sep1);
 
-            // 自定义分钟数
+            // ---- 胶囊选择器 ----
+            var lblPick = new Label();
+            lblPick.Text = "等多久";
+            lblPick.Font = Theme.F(8.5f);
+            lblPick.ForeColor = Theme.TextFaint;
+            lblPick.AutoSize = true;
+            lblPick.BackColor = Color.Transparent;
+            lblPick.Location = new Point(29, 104);
+            f.Controls.Add(lblPick);
+
+            var pills = new PillSelector();
+            pills.Values = Presets;
+            pills.SelectedIndex = 0;
+            pills.Location = new Point(26, 126);
+            pills.Size = new Size(324, 44);
+            f.Controls.Add(pills);
+
+            // ---- 自定义分钟 ----
             var lblCustom = new Label();
-            lblCustom.Text = "自定义";
+            lblCustom.Text = "或自定义";
+            lblCustom.Font = Theme.F(8.5f);
+            lblCustom.ForeColor = Theme.TextFaint;
             lblCustom.AutoSize = true;
-            lblCustom.ForeColor = Color.FromArgb(130, 140, 160);
-            lblCustom.Location = new Point(24, y + 6);
+            lblCustom.BackColor = Color.Transparent;
+            lblCustom.Location = new Point(29, 184);
             f.Controls.Add(lblCustom);
 
-            var num = new NumericUpDown();
+            var num = new NumberStepper();
             num.Minimum = 1;
             num.Maximum = 1440;
             num.Value = 20;
-            num.Location = new Point(78, y + 3);
-            num.Size = new Size(64, 26);
-            num.BackColor = Color.FromArgb(35, 40, 52);
-            num.ForeColor = Color.FromArgb(232, 230, 227);
-            num.BorderStyle = BorderStyle.FixedSingle;
+            num.Location = new Point(28, 203);
+            num.Size = new Size(120, 32);
             f.Controls.Add(num);
 
             var lblUnit = new Label();
             lblUnit.Text = "分钟";
+            lblUnit.Font = Theme.F(9.5f);
+            lblUnit.ForeColor = Theme.TextDim;
             lblUnit.AutoSize = true;
-            lblUnit.Location = new Point(148, y + 6);
+            lblUnit.BackColor = Color.Transparent;
+            lblUnit.Location = new Point(156, 210);
             f.Controls.Add(lblUnit);
 
-            var go = MakeButton("开始", 196, y, 64, 30);
+            // ---- 预览文字：告诉用户现在选的是什么 ----
+            var preview = new Label();
+            preview.Text = "";
+            preview.Font = Theme.F(9f);
+            preview.ForeColor = Theme.AccentLight;
+            preview.AutoSize = false;
+            preview.TextAlign = ContentAlignment.MiddleRight;
+            preview.BackColor = Color.Transparent;
+            preview.Location = new Point(198, 209);
+            preview.Size = new Size(150, 22);
+            f.Controls.Add(preview);
+
+            Action refreshPreview = delegate
+            {
+                int mins = pills.SelectedValue > 0 ? pills.SelectedValue : num.Value;
+                DateTime at = DateTime.Now.AddMinutes(mins);
+                preview.Text = mins + " 分钟后 · " + at.ToString("HH:mm");
+            };
+
+            // 记录用户最后一次操作的是胶囊还是步进器。
+            // 之前用 pills.Focused 判断，但自绘控件不参与焦点链，
+            // Focused 永远是 false，导致总是取错值。
+            bool lastWasStepper = false;
+            pills.SelectedValueChanged += delegate { lastWasStepper = false; refreshPreview(); };
+            num.ValueChanged += delegate { lastWasStepper = true; refreshPreview(); };
+            refreshPreview();
+
+            // ---- 分隔线 ----
+            var sep2 = new Panel();
+            sep2.BackColor = Theme.Line;
+            sep2.Location = new Point(28, 252);
+            sep2.Size = new Size(320, 1);
+            f.Controls.Add(sep2);
+
+            // ---- 主按钮：开始倒计时 ----
+            var go = new RoundButton();
+            go.Text = "开始倒计时";
+            go.Primary = true;
+            go.Font = Theme.F(10.5f, FontStyle.Bold);
+            go.Location = new Point(28, 278);
+            go.Size = new Size(320, 48);
+            go.Radius = 12;
             go.Click += delegate
             {
-                result = ((int)num.Value) * 60;
+                // 看用户最后动的是哪个控件：动过步进器就用自定义数字，
+                // 否则用胶囊选中的值。
+                int mins = lastWasStepper ? num.Value : pills.SelectedValue;
+                if (mins <= 0) mins = num.Value;
+                result = mins * 60;
                 f.Close();
             };
             f.Controls.Add(go);
 
-            y += 46;
+            // ---- 立即睡眠 ----
+            var nowBtn = new RoundButton();
+            nowBtn.Text = "立即睡眠";
+            nowBtn.Font = Theme.F(9.5f);
+            nowBtn.Location = new Point(28, 334);
+            nowBtn.Size = new Size(320, 40);
+            nowBtn.Radius = 10;
+            nowBtn.Click += delegate { result = 0; f.Close(); };
+            f.Controls.Add(nowBtn);
 
-            // 立即睡眠
-            var now = MakeButton("立即睡眠", 24, y, 146, 40, true);
-            now.BackColor = Color.FromArgb(63, 104, 214);
-            now.ForeColor = Color.White;
-            now.Click += delegate
+            // ---- 底部提示 ----
+            var hint = new Label();
+            hint.Text = "倒计时期间显示悬浮窗，随时可以取消";
+            hint.Font = Theme.F(8f);
+            hint.ForeColor = Theme.TextFaint;
+            hint.AutoSize = false;
+            hint.TextAlign = ContentAlignment.MiddleCenter;
+            hint.BackColor = Color.Transparent;
+            hint.Location = new Point(28, 388);
+            hint.Size = new Size(320, 20);
+            f.Controls.Add(hint);
+
+            // Esc 关闭
+            f.KeyPreview = true;
+            f.KeyDown += delegate(object s, KeyEventArgs e)
             {
-                result = 0;   // 0 秒 = 立即
-                f.Close();
+                if (e.KeyCode == Keys.Escape) f.Close();
             };
-            f.Controls.Add(now);
 
-            var cancel = MakeButton("取消", 178, y, 128, 40);
-            cancel.Click += delegate { f.Close(); };
-            f.Controls.Add(cancel);
+            f.AcceptButton = null;
 
-            f.AcceptButton = now;
-            f.CancelButton = MakeCancelProxy(cancel);
-            f.HandleCreated += delegate { ApplyDarkTitleBar(f); };
+            // 窗口出现时淡入，比硬切好看
+            f.Opacity = 0;
+            var fade = new Timer();
+            fade.Interval = 15;
+            fade.Tick += delegate
+            {
+                f.Opacity += 0.16;
+                if (f.Opacity >= 1) { f.Opacity = 1; fade.Stop(); }
+            };
+            f.Shown += delegate { fade.Start(); };
+            f.FormClosed += delegate { fade.Stop(); };
 
             Application.Run(f);
         }
@@ -316,134 +376,132 @@ internal static class SleepNow
         return result;
     }
 
-    // WinForms 里 CancelButton 必须是 IButtonControl，Button 本身就是，
-    // 这里只是让语义清楚一点。
-    private static Button MakeCancelProxy(Button b) { return b; }
-
-    private static Button MakeButton(string text, int x, int y, int w, int h, bool bold = false)
-    {
-        var b = new Button();
-        b.Text = text;
-        b.Location = new Point(x, y);
-        b.Size = new Size(w, h);
-        b.FlatStyle = FlatStyle.Flat;
-        b.FlatAppearance.BorderColor = Color.FromArgb(58, 66, 82);
-        b.BackColor = Color.FromArgb(35, 40, 52);
-        b.ForeColor = Color.FromArgb(232, 230, 227);
-        if (bold) b.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
-        b.Cursor = Cursors.Hand;
-        return b;
-    }
 
     // ---------------------------------------------------------------- 倒计时窗
+    // 用环形进度 + 大字时钟。置顶、可拖动、可取消。
+    //
+    // 时间基准是「目标时间戳」而不是递减计数器：系统时间被调整、
+    // 或者从睡眠恢复之后不会漂移。Tick 只负责把差值画出来。
     private static int RunCountdown(int totalSeconds)
     {
         // 同 ShowChooser：不要在这里重复调 EnableVisualStyles /
         // SetCompatibleTextRenderingDefault（已在 Main 调过）。
-        // 从选择窗点击预设按钮会走到这里，那时窗口已存在，
-        // 再调一次就抛 InvalidOperationException。
 
         DateTime deadline = DateTime.Now.AddSeconds(totalSeconds);
+        bool fired = false;
 
-        using (var f = new Form())
+        using (var f = new BorderlessForm())
         {
             f.Text = "即将睡眠";
-            f.FormBorderStyle = FormBorderStyle.FixedToolWindow;
-            f.MaximizeBox = false;
-            f.MinimizeBox = false;
+            f.ClientSize = new Size(316, 376);
             f.TopMost = true;
-            f.StartPosition = FormStartPosition.CenterScreen;
-            f.ClientSize = new Size(300, 168);
-            f.BackColor = Color.FromArgb(24, 27, 35);
-            f.ForeColor = Color.FromArgb(232, 230, 227);
-            f.Font = new Font("Microsoft YaHei UI", 9.5f);
             try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            var close = new RoundButton();
+            close.Text = "✕";
+            close.Font = Theme.F(9f);
+            close.ForeColor = Theme.TextFaint;
+            close.Size = new Size(30, 30);
+            close.Location = new Point(f.ClientSize.Width - 38, 12);
+            close.Radius = 15;
+            close.Click += delegate { f.Close(); };
+            f.Controls.Add(close);
 
             var cap = new Label();
             cap.Text = g_hibernate ? "即将进入休眠" : "即将进入睡眠";
-            cap.AutoSize = true;
-            cap.ForeColor = Color.FromArgb(130, 140, 160);
-            cap.Location = new Point(24, 16);
+            cap.Font = Theme.F(10f);
+            cap.ForeColor = Theme.TextDim;
+            cap.AutoSize = false;
+            cap.TextAlign = ContentAlignment.MiddleCenter;
+            cap.BackColor = Color.Transparent;
+            cap.Location = new Point(20, 20);
+            cap.Size = new Size(f.ClientSize.Width - 60, 22);
             f.Controls.Add(cap);
 
-            var clock = new Label();
-            clock.Text = "0:00";
-            clock.Font = new Font("Consolas", 38f, FontStyle.Bold);
-            clock.ForeColor = Color.FromArgb(120, 160, 255);
-            clock.AutoSize = true;
-            clock.Location = new Point(22, 40);
-            f.Controls.Add(clock);
+            // ---- 环形进度 ----
+            var ring = new RingGauge();
+            ring.Caption = "后自动执行";
+            ring.Location = new Point(28, 52);
+            ring.Size = new Size(260, 260);
+            f.Controls.Add(ring);
 
-            var bar = new ProgressBar();
-            bar.Minimum = 0;
-            bar.Maximum = 1000;
-            bar.Value = 0;
-            bar.Location = new Point(26, 118);
-            bar.Size = new Size(248, 6);
-            bar.Style = ProgressBarStyle.Continuous;
-            f.Controls.Add(bar);
-
-            var cancel = MakeButton("取消", 100, 132, 100, 26);
+            var cancel = new RoundButton();
+            cancel.Text = "取消";
+            cancel.Font = Theme.F(9.5f);
+            cancel.Location = new Point(28, 324);
+            cancel.Size = new Size(260, 36);
+            cancel.Radius = 10;
             cancel.Click += delegate { f.Close(); };
             f.Controls.Add(cancel);
-            f.CancelButton = cancel;
+
+            // 先画第一帧，避免开门瞬间显示 0:00
+            ring.Progress = 0;
+            ring.ClockText = totalSeconds >= 3600
+                ? string.Format("{0}:{1:00}:{2:00}", totalSeconds / 3600,
+                                (totalSeconds % 3600) / 60, totalSeconds % 60)
+                : string.Format("{0}:{1:00}", totalSeconds / 60, totalSeconds % 60);
 
             var timer = new Timer();
-            timer.Interval = 200;
+            timer.Interval = 100;
             timer.Tick += delegate
             {
                 double left = (deadline - DateTime.Now).TotalSeconds;
                 if (left <= 0)
                 {
                     timer.Stop();
-                    g_fired = true;
+                    fired = true;
                     f.Hide();
                     Application.ExitThread();
                     return;
                 }
                 int s = (int)Math.Ceiling(left);
-                // 超过 1 小时才显示小时位，平时看着更清爽
-                clock.Text = s >= 3600
+                ring.ClockText = s >= 3600
                     ? string.Format("{0}:{1:00}:{2:00}", s / 3600, (s % 3600) / 60, s % 60)
                     : string.Format("{0}:{1:00}", s / 60, s % 60);
 
-                double pct = 1.0 - (left / Math.Max(1, totalSeconds));
-                int v = (int)(pct * 1000);
-                if (v < bar.Minimum) v = bar.Minimum;
-                if (v > bar.Maximum) v = bar.Maximum;
-                bar.Value = v;
+                ring.Progress = 1.0 - (left / Math.Max(1, totalSeconds));
             };
             timer.Start();
 
+            f.KeyPreview = true;
+            f.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) f.Close();
+            };
+
             f.FormClosed += delegate { timer.Stop(); };
-            // HandleCreated 比 Shown 早，标题栏还没绘制出来就改属性才生效
-            f.HandleCreated += delegate { ApplyDarkTitleBar(f); };
+
+            // 淡入，避免硬切
+            f.Opacity = 0;
+            var fade = new Timer();
+            fade.Interval = 15;
+            fade.Tick += delegate
+            {
+                f.Opacity += 0.16;
+                if (f.Opacity >= 1) { f.Opacity = 1; fade.Stop(); }
+            };
+            f.Shown += delegate { fade.Start(); };
+            f.FormClosed += delegate { fade.Stop(); };
 
             Application.Run(f);
-
-            // 只有计时真的到点才睡。用户点取消/关窗口都是 "cancelled"。
-            // 之前用 DateTime.Now < deadline 判断，在时钟被调整或系统
-            // 休眠恢复后会误判，改成显式标志位。
-            if (!g_fired)
-                return 0;
-
-            if (g_noSleepOnFire)
-            {
-                // --test-fire：倒计时走完只提示不真睡，用来验证整个流程
-                MessageBoxW(IntPtr.Zero,
-                    "倒计时结束。\r\n\r\n" +
-                    "（--test-fire 模式：没有真正进入睡眠）\r\n" +
-                    "去掉这个参数就会真的睡。",
-                    "SleepNow 测试模式", 0x00000040);  // MB_ICONINFORMATION
-                return 0;
-            }
-
-            return SleepImmediately();
         }
-    }
 
-    // 计时器是否真的到点（区别于用户取消）
-    private static bool g_fired;
+        // 只有计时真的到点才睡。取消/关窗都不睡。
+        if (!fired)
+            return 0;
+
+        if (g_noSleepOnFire)
+        {
+            MessageBoxW(IntPtr.Zero,
+                "倒计时结束。\r\n\r\n" +
+                "（--test-fire 模式：没有真正进入睡眠）\r\n" +
+                "去掉这个参数就会真的睡。",
+                "SleepNow 测试模式", 0x00000040);
+            return 0;
+        }
+
+        return SleepImmediately();
+    }
 
     // ---------------------------------------------------------------- 睡眠
     private static int SleepImmediately()
