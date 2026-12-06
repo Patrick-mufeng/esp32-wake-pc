@@ -137,17 +137,35 @@ internal static class SleepNow
             return 0;
         }
 
+        // WinForms 的这两句必须在创建任何窗口之前调用，而且整个进程
+        // 只能调用一次。之前把它们分别写在 ShowChooser 和 RunCountdown
+        // 里，从选择窗点预设按钮时第二次调用直接抛
+        // InvalidOperationException: "在应用程序中创建第一个 IWin32Window
+        // 对象之前，必须调用 SetCompatibleTextRenderingDefault"。
+        // 现在统一在 Main 最开头调一次，两个窗体的创建函数里都不再调。
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
         // 三种入口：
         //   带了时长参数（5m / 30s / 1h / 90） → 直接倒计时，跳过选择窗
         //   带了 --now                          → 立即睡
-        //   什么都没带                          → 弹选择窗
+        //   什么都没带                          → 先弹选择窗，再按选择走
+        //
+        // 注意这里是串行的：选择窗关掉之后才开倒计时窗。
+        // 不要在按钮回调里嵌套 Application.Run（能跑但容易出诡异状态）。
         if (delaySeconds > 0)
             return RunCountdown(delaySeconds);
 
         if (delaySeconds == 0)
             return SleepImmediately();
 
-        return ShowChooser();
+        int chosen = ShowChooser();
+        if (chosen < 0)
+            return 0;              // 用户取消
+        if (chosen == 0)
+            return SleepImmediately();
+
+        return RunCountdown(chosen);
     }
 
     // 解析 "5m" / "30s" / "1h" / "90"
@@ -182,10 +200,17 @@ internal static class SleepNow
     }
 
     // ---------------------------------------------------------------- 选择窗
+    // 只负责收集用户意图，不自己启动倒计时。返回：
+    //   >= 0  倒计时秒数（0 = 立即）
+    //   -1    用户取消
+    // 这样 Main 可以按「选择窗 → 倒计时窗」的顺序串行执行，
+    // 不需要嵌套消息循环（嵌套 Application.Run 能跑但不稳）。
     private static int ShowChooser()
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        // 注意：这里不能调 Application.EnableVisualStyles / SetCompatibleTextRenderingDefault。
+        // 那两句已在 Main 开头调过，重复调用会抛异常（踩过）。
+
+        int result = -1;
 
         using (var f = new Form())
         {
@@ -224,8 +249,7 @@ internal static class SleepNow
                 int captured = mins;
                 b.Click += delegate
                 {
-                    f.Hide();
-                    Environment.ExitCode = RunCountdown(captured * 60);
+                    result = captured * 60;
                     f.Close();
                 };
                 f.Controls.Add(b);
@@ -260,9 +284,7 @@ internal static class SleepNow
             var go = MakeButton("开始", 196, y, 64, 30);
             go.Click += delegate
             {
-                int mins = (int)num.Value;
-                f.Hide();
-                Environment.ExitCode = RunCountdown(mins * 60);
+                result = ((int)num.Value) * 60;
                 f.Close();
             };
             f.Controls.Add(go);
@@ -275,8 +297,7 @@ internal static class SleepNow
             now.ForeColor = Color.White;
             now.Click += delegate
             {
-                f.Hide();
-                Environment.ExitCode = SleepImmediately();
+                result = 0;   // 0 秒 = 立即
                 f.Close();
             };
             f.Controls.Add(now);
@@ -290,8 +311,9 @@ internal static class SleepNow
             f.HandleCreated += delegate { ApplyDarkTitleBar(f); };
 
             Application.Run(f);
-            return Environment.ExitCode;
         }
+
+        return result;
     }
 
     // WinForms 里 CancelButton 必须是 IButtonControl，Button 本身就是，
@@ -316,8 +338,10 @@ internal static class SleepNow
     // ---------------------------------------------------------------- 倒计时窗
     private static int RunCountdown(int totalSeconds)
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        // 同 ShowChooser：不要在这里重复调 EnableVisualStyles /
+        // SetCompatibleTextRenderingDefault（已在 Main 调过）。
+        // 从选择窗点击预设按钮会走到这里，那时窗口已存在，
+        // 再调一次就抛 InvalidOperationException。
 
         DateTime deadline = DateTime.Now.AddSeconds(totalSeconds);
 
