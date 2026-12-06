@@ -206,11 +206,69 @@ Windows 上跑一次（需要管理员权限）：
 | `send-wake.ps1` | 从别的机器发 UDP 触发 ESP32 |
 | `capture-magic.ps1` | 本机抓包验证魔术包格式 |
 | `flash.ps1` | 一键烧录 |
-| `create-desktop-shortcut.bat` | 在桌面建一个「睡眠」快捷方式 |
+| `create-desktop-shortcut.ps1` | 在桌面建三个睡眠快捷方式（见下） |
 
-`sleep-tool/` 是配套的睡眠工具（双击即睡），源码在
-[`sleep-tool/src/SleepNow.cs`](sleep-tool/src/SleepNow.cs)，
-用 `build.bat` 重新编译。
+### 睡眠工具 `sleep-tool/`
+
+配套的小工具（C# + WinForms，`.NET Framework` 自带，无需装环境）。
+
+**双击** → 弹出选择窗：
+
+```
+┌─ 什么时候睡？ ─────────────┐
+│  将进入睡眠 (S3)            │
+│  ┌──────────┬──────────┐   │
+│  │ 5 分钟后  │ 10 分钟后 │   │
+│  ├──────────┼──────────┤   │
+│  │15 分钟后  │ 30 分钟后 │   │
+│  ├──────────┼──────────┤   │
+│  │60 分钟后  │          │   │
+│  └──────────┴──────────┘   │
+│  自定义 [20] 分钟  [开始]   │
+│  ┌──────────┬──────────┐   │
+│  │ 立即睡眠  │   取消    │   │
+│  └──────────┴──────────┘   │
+└────────────────────────────┘
+```
+
+选完弹**置顶倒计时窗**，显示剩余时间 + 进度条 + 取消按钮，到点自动睡。
+倒计时期间随时能反悔。
+
+命令行（可直接建快捷方式，跳过选择窗）：
+
+```bat
+SleepNow.exe          弹选择窗
+SleepNow.exe --now    立即睡眠
+SleepNow.exe 5m       5 分钟后睡眠
+SleepNow.exe 30s      30 秒后
+SleepNow.exe 1h       1 小时后
+SleepNow.exe 90       90 秒后（纯数字按秒）
+
+附加参数：
+  --hibernate   改为休眠（S4，写硬盘，断电不丢状态）
+  --force       忽略其它程序的挂起阻拦（有未保存文档时慎用）
+  --dry-run     只打印将要做什么，不真的睡
+  --test-fire   倒计时走完只弹提示不真睡（验证流程用）
+```
+
+> **远程桌面下测试注意**：如果装了蒲公英/向日葵/ToDesk 等远程控制软件，
+> 它们会阻止系统进入 S3，改成「离开模式」（事件日志里是 `Kernel-Power Id=59`
+> 而不是 `Id=42`）。这时倒计时看起来"跑完了但没睡"，其实是远程软件的拦截，
+> 不是本工具的 bug。用 `--test-fire` 可以单独验证倒计时逻辑。
+
+运行 `windows\create-desktop-shortcut.bat` 会在桌面建三个快捷方式：
+`Sleep.lnk`（弹窗选择）、`Sleep 5min.lnk`、`Sleep 30min.lnk`。
+
+重新编译：
+
+```bat
+cd sleep-tool
+build.bat
+```
+
+> 实现细节：倒计时用「目标时间戳 - 当前时间」计算，而不是递减计数器，
+> 这样系统时间被调整或从睡眠恢复后不会漂移。窗口标题栏的深色是通过
+> `DwmSetWindowAttribute` 实现的，旧系统不支持时静默跳过。
 
 ---
 
@@ -273,7 +331,7 @@ esp32-wake-pc/
 │   ├── src/main.cpp               发包状态机、在线探测、事件日志、HTTP 路由
 │   ├── src/pages.h                两个网页（自包含，无 CDN）
 │   └── platformio.ini
-├── sleep-tool/                    双击即睡的配套小工具（C#）
+├── sleep-tool/                    睡眠工具（可选立即 / 定时，C# WinForms）
 ├── windows/                       Windows 辅助脚本
 └── archive/                       早期探索，仅存档
     ├── ch9329/                    CH9329 USB 键盘方案（需额外硬件，已放弃）
