@@ -1,0 +1,313 @@
+# ESP32 网络唤醒电脑
+
+用一块 ESP32 把睡着的电脑叫醒。手机打开网页点一下，电脑就醒。
+
+**零额外硬件** —— 不需要买模块、不需要焊接、不需要拆机。一块 ESP32 开发板 + 一根 USB 线就够。
+
+```
+  手机 ──── WiFi ────► ESP32 ──── 魔术包 ────► 睡眠中的电脑
+                              (WiFi + 有线，双路同时发)
+```
+
+---
+
+## 特性
+
+- **网页控制台**，手机打开就能用，可「添加到主屏幕」变成 App 图标
+- **两套界面**：简单视图（一眼看懂）/ 开发者视图（完整技术细节）
+- **实时状态**：电脑是醒着还是睡着，页面持续显示，不用点按钮也知道
+- **实时进度**：发包分 4 个阶段，页面能看到发了多少、走到哪步、有没有失败
+- **设备端事件日志**：每次触发的来源、耗时、失败数都记录，出问题能查
+- **双网卡同时打**：WiFi 魔术包（WoWLAN）+ 有线魔术包（WoL），谁醒算谁的
+- **不阻塞**：发包期间网页照常响应，不会卡死
+
+---
+
+## 硬件要求
+
+| 项目 | 说明 |
+|---|---|
+| 开发板 | ESP32-WROOM-32（或兼容的 ESP32 DevKit） |
+| 供电 | USB 5V（插电脑或充电器都行） |
+| 路由器 | 2.4GHz WiFi（ESP32 不支持 5G） |
+| 目标电脑 | 支持 WoL / WoWLAN，且 BIOS 里已开启 |
+
+> **注意**：ESP32-WROOM-32 没有 USB OTG，无法模拟 USB 键鼠来唤醒电脑。
+> 有原生 USB OTG 的是 ESP32-S2 / S3 / C3。本项目走的是网络唤醒这条路。
+
+---
+
+## 快速开始
+
+### 1. 配置
+
+编辑 [`firmware/include/config.h`](firmware/include/config.h)：
+
+```c
+#define WIFI_SSID   "YOUR_WIFI_SSID"        // 2.4G 的 SSID
+#define WIFI_PASS   "YOUR_WIFI_PASSWORD"
+
+// 目标电脑的两块网卡 MAC（查法见文件内注释）
+#define TARGET_MAC_WIFI     {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01}
+#define TARGET_MAC_ETH      {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02}
+
+// 目标电脑 IP（用于单播和在线状态探测）
+#define TARGET_IP           "192.168.1.100"
+#define TARGET_IP_ALT       "192.168.1.101"
+```
+
+### 2. 烧录
+
+```bash
+cd firmware
+pio run -e esp32dev-wol -t upload --upload-port COM3
+```
+
+或直接用脚本（会自动找 PlatformIO）：
+
+```powershell
+.\windows\flash.ps1 -Port COM3
+```
+
+烧完后串口会打印访问地址：
+
+```
+[wifi] OK  ip=192.168.1.50  rssi=-58  ch=10
+=================================================
+  浏览器打开:  http://192.168.1.50/
+=================================================
+```
+
+> ESP32 的 IP 是 DHCP 分配的，建议在路由器里给它绑定静态 IP。
+> 当前 IP 随时可查：`curl http://192.168.1.50/stats`
+
+### 3. 开启电脑的唤醒功能
+
+Windows 上跑一次（需要管理员权限）：
+
+```powershell
+.\windows\0-set-wake-config.bat
+```
+
+它会做：两块网卡开启魔术包唤醒、关闭会被广播误唤醒的 Pattern 匹配、
+把网卡加入系统唤醒列表。**幂等，可反复跑**，支持 `-Check` 只看不改、
+`-Rollback` 还原。
+
+### 4. 用
+
+手机连同一个 WiFi，打开 `http://192.168.1.50/`，点那个大圆按钮。
+
+---
+
+## 两套界面
+
+### 简单视图 `/` —— 给日常使用
+
+一个隐喻解决「看不懂」的问题：**太阳 = 电脑醒着，月亮 = 电脑睡着**。
+
+| 状态 | 表现 |
+|---|---|
+| 电脑没有响应 | 深色夜空 + 星空 + 月亮 + 飘动的 `z z z` → 按钮「叫醒电脑」 |
+| 电脑醒着 | 白色日间 + 太阳 + 旋转光芒 → 按钮「再叫一次」 |
+| 正在发包 | 月亮周围绿色光晕扩散 + 按钮内进度条「已发出 32 / 52 个信号」 |
+| 结果 | ✅ 已成功叫醒 / ⚠️ 信号发完但没醒 / ❌ 发送失败，配色区分 |
+
+全程纯 CSS 动效，不依赖任何外部资源（ESP32 没有外网）。
+
+### 开发者视图 `/dev` —— 给排查问题
+
+深色终端风，包含：设备状态（IP / RSSI / uptime / 累计轮数）、
+目标机在线状态（含命中的探测端口）、四阶段流水线高亮、上次结果表、
+带时间戳和颜色分级的事件日志。
+
+两页都支持点按钮触发，右上角互相跳转。
+
+---
+
+## 工作原理
+
+### 唤醒时发什么
+
+每次触发按顺序发 **52 个包，约 1.3 秒**：
+
+| 阶段 | 内容 | 包数 |
+|---|---|---|
+| `wifi-broadcast` | WiFi 网卡魔术包 → 全局广播 + 子网广播 × 端口 9,7 × 4 次 | 16 |
+| `eth-broadcast` | 有线网卡魔术包 → 同上 | 16 |
+| `unicast` | 两块网卡 → 目标 IP 单播（顺便焐热 ARP 缓存） | 16 |
+| `probe` | UDP 模式探测（NetBIOS / mDNS / SSDP） | 4 |
+
+魔术包本身是 102 字节：6 字节 `FF` + 目标 MAC 重复 16 次。
+
+**发包是分步任务** —— 每次 `loop()` 只发 1 包、按 24ms 节流。
+这样发包期间 Web 服务照常响应，页面才看得到真实进度。
+如果一次性发完，整轮会挤在 0.7 秒内，网页根本来不及渲染。
+
+### 怎么判断电脑在线
+
+这一块踩过的坑最多，值得单独说。
+
+**最初用 ARP 判断，结果是「电脑明明睡着了，页面一直显示醒着」。**
+
+根因是网卡的 **ARP Offload**（`*PMARPOffload`）。电脑进 S3 后网卡并没有
+完全断电，它会**代替系统应答 ARP 请求** —— 这正是它设计上要做的事，
+好让局域网里其它设备在睡眠期间还能找到这台机器。所以 ARP 探测永远成功，
+这个判断方法从根本上就失效了。
+
+**最终方案：TCP 应用层探测。** 向目标机的 Windows 服务端口发起连接，
+真连上才算醒。`*PMNSOffload` 只代理 NetBIOS 名字查询（UDP 137），
+不代理 TCP 三次握手，所以睡眠时连接会超时 —— 区分度很好。
+
+实测（同一台机器）：
+
+```
+电脑醒着：  5040 = 连通      → 页面显示「醒着」
+电脑睡眠：  5040 = 超时      → 1.5 秒内切换成「没有响应」
+唤醒之后：  5040 = 连通      → 0.2 秒内切回「醒着」
+```
+
+探测本身也是**非阻塞状态机**，每轮 `loop()` 只试一个端口，
+单端口上限 350ms，绝不会把网页拖死。
+
+> 端口选择要按你自己的机器测。Windows 的 445 有时只监听 IPv6（`::`），
+> ESP32 走 IPv4 连不上；135 可能被防火墙拦入站。用 `/dev` 页面上的
+> 「探针结果」可以看到实际命中的是哪个端口，据此调整
+> [`ONLINE_PORTS`](firmware/src/main.cpp)。
+
+---
+
+## HTTP 接口
+
+| 路径 | 说明 |
+|---|---|
+| `GET /` | 简单视图 |
+| `GET /dev` | 开发者视图 |
+| `POST /wake` | 触发一轮。可选 `?delay=N`（N 秒后开始）、`?for=N`（持续 N 秒循环发） |
+| `GET /stats` | JSON：发包进度、上次结果、在线状态、最近 24 条日志 |
+| `GET /log` | 纯文本事件日志 |
+
+串口命令（115200）：`wake` / `info` / `log` / `scan`
+
+---
+
+## 辅助脚本
+
+`windows/` 目录下都是 Windows 用的，其他系统可以参考逻辑自己改。
+
+| 脚本 | 作用 |
+|---|---|
+| `0-set-wake-config.bat` | **一键配置两块网卡的唤醒开关**（管理员） |
+| `set-wake-config.ps1` | 上面那个的实际执行体，支持 `-Check` / `-Rollback` |
+| `verify-wake.ps1` | 完整验证：抓包 + 进度采样 + 汇总 |
+| `watch-magic.py` | 独立抓包，验证魔术包真的到了网络上 |
+| `test-wol.ps1` | 端到端测试：睡觉 → 发包 → 看 `powercfg /lastwake` |
+| `check-wake-capability.ps1` | 体检：睡眠状态 / 唤醒列表 / 硬件能力位 |
+| `show-status.ps1` | 网卡状态速览 |
+| `send-wake.ps1` | 从别的机器发 UDP 触发 ESP32 |
+| `capture-magic.ps1` | 本机抓包验证魔术包格式 |
+| `flash.ps1` | 一键烧录 |
+| `create-desktop-shortcut.bat` | 在桌面建一个「睡眠」快捷方式 |
+
+`sleep-tool/` 是配套的睡眠工具（双击即睡），源码在
+[`sleep-tool/src/SleepNow.cs`](sleep-tool/src/SleepNow.cs)，
+用 `build.bat` 重新编译。
+
+---
+
+## 故障排查
+
+### 网页打不开
+
+```bash
+curl http://192.168.1.50/stats
+```
+
+- 能通 → ESP32 正常，看网页
+- ping 通但 HTTP 不通 → 路由器开了 AP 隔离，或 ESP32 正在重连 WiFi
+- 都不通 → 接串口看日志，确认 SSID 是 2.4G、密码正确
+
+### 网页能点但电脑不醒
+
+1. 看 `/dev` 页面的**事件日志** —— 确认包发出去了、几分之几成功
+2. 跑 `.\windows\verify-wake.ps1` 独立抓包，排除 ESP32 自报的假象
+3. 跑 `.\windows\set-wake-config.ps1 -Check`，确认两块网卡都是 `Magic=1`
+4. 检查 BIOS：`Advanced` → `Power Management` → 开启 `Wake on WLAN` /
+   `Wake on LAN` / `Power On By PCI-E` 中任一
+5. 用 `test-wol.ps1` 做干净测试，看 `powercfg /lastwake` 的唤醒源
+
+### 电脑刚睡下就被叫醒
+
+`WakeOnPattern` 没关干净，局域网广播在吵它。跑 `set-wake-config.ps1`。
+
+### 怎么确认真的是 ESP32 唤醒的
+
+不要只看「电脑醒了」，要看 `powercfg /lastwake` 记录的**唤醒源**。
+
+识别码：`VEN_8086` = Intel，`DEV_34F0` = 无线网卡，`DEV_34ED` = USB 控制器
+（差最后一位，很容易看错）。
+
+**两个会骗人的假阳性**：
+
+1. `类型: 唤醒计时器` —— 是测试脚本自己的兜底定时任务先叫醒的，跟 ESP32 无关
+2. 报了 `USB xHCI 控制器` —— Windows 的记账问题，xHCI 是笔记本的通用唤醒代理
+
+**可靠方法：时序对齐。** 把 ESP32 设备端日志（开机毫秒数）换算成墙上时间，
+和系统 `Kernel-Power 130/131`（S3 恢复计时）对齐。如果最后一个魔术包发出
+与系统恢复在同一秒内，就是真的被包唤醒的。
+
+```powershell
+$s = (Invoke-WebRequest 'http://192.168.1.50/stats' -UseBasicParsing).Content | ConvertFrom-Json
+$boot = (Get-Date).AddMilliseconds(-$s.uptime)   # ESP32 开机时刻
+# 日志里 "123.456 xxx" = 开机后 123.456 秒
+$t = $boot.AddSeconds(123).AddMilliseconds(456)
+```
+
+---
+
+## 项目结构
+
+```
+esp32-wake-pc/
+├── firmware/                      ★ 主固件
+│   ├── include/config.h           ← 你唯一需要改的文件
+│   ├── src/main.cpp               发包状态机、在线探测、事件日志、HTTP 路由
+│   ├── src/pages.h                两个网页（自包含，无 CDN）
+│   └── platformio.ini
+├── sleep-tool/                    双击即睡的配套小工具（C#）
+├── windows/                       Windows 辅助脚本
+└── archive/                       早期探索，仅存档
+    ├── ch9329/                    CH9329 USB 键盘方案（需额外硬件，已放弃）
+    │                              芯片手册见沁恒官网：https://www.wch.cn/products/CH9329.html
+    └── ble-hid/                   BLE HID 实验（WROOM-32 硬件不支持）
+```
+
+页面源码在 `src/pages.h`，以 C++ 原始字符串常量内嵌。
+改之前注意：**ESP32 没有外网，页面必须完全自包含** ——
+不能引 CDN、外部字体、图标文件。所有动效都用纯 CSS
+（`transform` / `opacity` 走合成层）。
+
+---
+
+## 已知限制
+
+- **BOOT 键不一定可靠**：部分板子的 BOOT 键接触不良，不要依赖它，
+  网页按钮才是主用方式
+- **WiFi 必须保持连接**：ESP32 靠 WiFi 通信，路由器重启后需要等它重连
+- **唤醒不是 100% 成功**：取决于 BIOS 设置和网卡驱动，第一次可能需要
+  在 BIOS 里手动开启相关选项
+- **没有认证**：局域网内任何人都能触发唤醒。这是家用场景的取舍，
+  如果需要防护可以加简单的 token 校验
+
+---
+
+## 参考与致谢
+
+- [PlatformIO](https://platformio.org/) — 构建工具
+- [Wake-on-LAN 规范](https://en.wikipedia.org/wiki/Wake-on-LAN) — 魔术包格式
+- lwIP `etharp` API — ARP 表查询（已弃用，见上文说明）
+
+---
+
+## License
+
+MIT
