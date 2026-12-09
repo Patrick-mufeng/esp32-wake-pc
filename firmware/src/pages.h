@@ -236,7 +236,7 @@ const char PAGE_HTML[] PROGMEM = R"HTML(
   </div>
 
   <div class="foot">
-    <span class="srv"><i></i>唤醒器在线</span>
+    <span class="srv"><i></i><span id="remoteTxt">唤醒器在线</span></span>
     <a href="/dev">开发者视图 →</a>
   </div>
 </div>
@@ -353,6 +353,11 @@ const char PAGE_HTML[] PROGMEM = R"HTML(
     var waking = job.active;
     var sleeping = on.known && !on.up;
     var awake = on.known && on.up;
+
+    // 底部状态：能远程唤醒就提示一下，这是新增的能力
+    var mq = j.mqtt || {};
+    var rt = document.getElementById('remoteTxt');
+    if (rt) rt.textContent = mq.on ? '唤醒器在线 · 可远程唤醒' : '唤醒器在线 · 远程未连接';
 
     // ---- 背景：白天 / 夜晚 ----
     if (waking) setBody('waking night');
@@ -587,6 +592,11 @@ const char DEV_HTML[] PROGMEM = R"HTML(
     <div class="cell"><div class="k">目标 IP</div><div class="v dim" id="tgt">-</div></div>
     <div class="cell"><div class="k">状态持续</div><div class="v dim" id="since">-</div></div>
     <div class="cell"><div class="k">探针结果</div><div class="v dim" id="probe">-</div></div>
+    <div class="cell">
+      <div class="k">远程通道 (MQTT)</div>
+      <div class="v" id="mqtt">-</div>
+      <div class="bar" id="mqttBar"><i></i></div>
+    </div>
   </div>
 
   <h2>本轮唤醒任务</h2>
@@ -725,6 +735,21 @@ const char DEV_HTML[] PROGMEM = R"HTML(
       ? (pr.woke ? ('TCP ' + (on.port || '?')) : 'MISS')
       : (pr.state === 'waiting' ? '等待中' : '未触发');
     $('probe').className = 'v ' + (pr.has ? (pr.woke ? 'ok' : 'warn') : 'dim');
+
+    // 远程通道（MQTT）：显示是否在线 + 收到过几条消息
+    // 这是「从外面能不能叫醒」的直接指标
+    var mq = j.mqtt || {};
+    if (mq.on){
+      $('mqtt').textContent = 'ONLINE · ' + (mq.msgs || 0) + ' msg';
+      $('mqtt').className = 'v ok';
+    } else {
+      $('mqtt').textContent = 'OFFLINE';
+      $('mqtt').className = 'v bad';
+    }
+    $('mqttBar').className = 'bar ' + (mq.on ? 'ok' : '');
+    $('mqttBar').firstElementChild.style.transform =
+      'scaleX(' + (mq.on ? 1 : 0) + ')';
+    $('mqtt').title = '主题: ' + (mq.topic || '') + '\n最近消息: ' + (mq.last || '(无)');
 
     // 本轮任务
     var job = j.job || {};

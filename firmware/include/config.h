@@ -47,3 +47,33 @@
 
 // 额外发 UDP 模式匹配探测（NetBIOS/mDNS/SSDP）
 #define ENABLE_PATTERN_WAKE 1
+
+// ============================================================
+//  远程唤醒（MQTT）
+// ============================================================
+// 让 ESP32 订阅一个 MQTT 主题，你在外面发消息就能唤醒。
+// 这是「推送」不是「轮询」：ESP32 和 broker 之间保持一条 TCP 长连接，
+// 消息到达 broker 后由它主动推给 ESP32，延迟只取决于网络往返。
+//
+// 为什么用公共 broker 而不是自建：不需要服务器、不需要域名、免费。
+// 实测 broker.emqx.io 建连 275ms，延迟明显好于 HTTP 轮询方案。
+//
+// ⚠️ 公共 broker 意味着别人也能连上同一个服务器。所以：
+//    1. 主题名必须够随机（像密码一样），别用 wake/pc 这种
+//    2. 消息内容里再带一个校验串，双层防护
+//    改了之后记得重启 ESP32，或用串口命令 mqtt 查看状态。
+#define MQTT_ENABLED        1
+#define MQTT_HOST           "broker.emqx.io"
+#define MQTT_PORT           1883          // 明文端口，不占 TLS 的 RAM
+#define MQTT_CLIENT_ID      "esp32-wake-bridge"
+
+// 主题名：请改成你自己的随机串（建议 16 位以上）
+#define MQTT_TOPIC          "wake/CHANGE_ME_TO_RANDOM_STRING"
+
+// 校验串：消息内容必须包含它才会执行唤醒
+#define MQTT_TOKEN          "CHANGE_ME_TOO"
+
+// 收到任何一条合法消息后，若内容里没有明确时长，默认执行的循环秒数
+// （0 = 单次爆发。设成 20 可以让唤醒更可靠）
+#define MQTT_DEFAULT_LOOP   0
+

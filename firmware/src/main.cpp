@@ -32,6 +32,7 @@ extern "C" {
 }
 #include "config.h"
 #include "pages.h"
+#include "mqtt_wake.h"
 
 namespace {
 
@@ -82,7 +83,7 @@ enum Phase : uint8_t {
 };
 
 enum Source : uint8_t {
-    SRC_WEB = 0, SRC_SERIAL, SRC_UDP, SRC_BUTTON, SRC_LOOP, SRC_DELAY
+    SRC_WEB = 0, SRC_SERIAL, SRC_UDP, SRC_BUTTON, SRC_LOOP, SRC_DELAY, SRC_MQTT
 };
 
 const char *phaseName(uint8_t p) {
@@ -102,6 +103,7 @@ const char *sourceName(uint8_t s) {
         case SRC_UDP:    return "udp";
         case SRC_BUTTON: return "button";
         case SRC_LOOP:   return "loop";
+        case SRC_MQTT:   return "mqtt";
         default:         return "delay";
     }
 }
@@ -678,6 +680,24 @@ void handleStats() {
     json += "\"port\":" + String(g_onHitPort);
     json += "},";
 
+#if MQTT_ENABLED
+    // 远程唤醒通道状态。页面/dev 会显示，方便判断「从外面能不能叫醒」
+    json += "\"mqtt\":{";
+    json += "\"on\":"      + String(mqttwake::connected() ? "true" : "false") + ",";
+    json += "\"msgs\":"    + String(mqttwake::msgCount()) + ",";
+    json += "\"conns\":"   + String(mqttwake::connCount()) + ",";
+    json += "\"drops\":"   + String(mqttwake::dropCount()) + ",";
+    // 注意：jsonEsc 自己会加上首尾引号，这里不要再手动加
+    json += "\"topic\":";
+    jsonEsc(json, MQTT_TOPIC);
+    json += ",";
+    json += "\"last\":";
+    jsonEsc(json, mqttwake::lastMsg());
+    json += "},";
+#else
+    json += "\"mqtt\":{\"on\":false,\"msgs\":0,\"conns\":0,\"drops\":0,\"topic\":\"\",\"last\":\"\"},";
+#endif
+
     // 事件日志（按时间顺序）
     json += "\"log\":[";
     for (uint8_t i = 0; i < g_logCount; i++) {
@@ -742,6 +762,19 @@ void pollSerial() {
                     for (uint8_t i = 0; i < g_logCount; i++) {
                         Serial.printf("  %s\n", logAt(i));
                     }
+                } else if (s == "mqtt") {
+#if MQTT_ENABLED
+                    Serial.printf("[mqtt] host=%s:%u\n", MQTT_HOST, MQTT_PORT);
+                    Serial.printf("[mqtt] topic=%s\n", MQTT_TOPIC);
+                    Serial.printf("[mqtt] connected=%d msgs=%lu conns=%lu drops=%lu\n",
+                                  (int)mqttwake::connected(),
+                                  (unsigned long)mqttwake::msgCount(),
+                                  (unsigned long)mqttwake::connCount(),
+                                  (unsigned long)mqttwake::dropCount());
+                    Serial.printf("[mqtt] last=\"%s\"\n", mqttwake::lastMsg());
+#else
+                    Serial.println("[mqtt] disabled in config.h (MQTT_ENABLED 0)");
+#endif
                 } else if (s == "scan") {
                     int n = WiFi.scanNetworks();
                     for (int i = 0; i < n; i++) {
@@ -750,7 +783,7 @@ void pollSerial() {
                     }
                     WiFi.scanDelete();
                 } else {
-                    Serial.println("[cmd] wake | info | log | scan");
+                    Serial.println("[cmd] wake | info | log | mqtt | scan");
                 }
             }
             idx = 0;
@@ -758,6 +791,18 @@ void pollSerial() {
             cmd[idx++] = c;
         }
     }
+}
+
+// ============================================================ MQTT 回调
+// 注意：这个函数被 PubSubClient 在自己的上下文中调用，此时正在
+// mqtt.loop() 里。绝不能在这里做重活（发包、网络请求），
+// 只能设置标志位，让主 loop 之后去执行。
+static void onMqttWake(uint16_t loopSec, const char *reason) {
+    g_pendingSrc   = SRC_MQTT;
+    g_pendingLoop  = loopSec;
+    g_pendingDelay = 0;
+    g_pendingStart = true;
+    logEvent("mqtt wake (loop=%u)", loopSec);
 }
 
 } // namespace
@@ -801,6 +846,13 @@ void setup() {
         gUdp.begin(UDP_LISTEN_PORT);
         Serial.printf("[udp]  listening on %u\n", UDP_LISTEN_PORT);
 
+#if MQTT_ENABLED
+        // 远程唤醒：订阅 MQTT 主题。
+        // 这里只做初始化，真正的连接在 loop 里（非阻塞重连）。
+        mqttwake::begin(onMqttWake);
+        Serial.printf("[mqtt] %s:%u  topic=%s\n", MQTT_HOST, MQTT_PORT, MQTT_TOPIC);
+#endif
+
         gServer.on("/",       HTTP_GET,  handleRoot);
         gServer.on("/wake",   HTTP_POST, handleWake);
         gServer.on("/stats",  HTTP_GET,  handleStats);
@@ -828,6 +880,10 @@ void setup() {
 void loop() {
     pollSerial();
     gServer.handleClient();   // 必须优先、频繁调用，否则网页拿不到进度
+
+    // ---- 远程唤醒（MQTT 推送）----
+    // 非阻塞：断线时只在重试间隔到了才尝试连接，不会拖慢上面的 handleClient
+    if (MQTT_ENABLED) mqttwake::poll();
 
     // ---- 处理新的唤醒请求（在 HTTP 回调之外做，避免阻塞响应）----
     if (g_pendingStart) {
