@@ -566,7 +566,7 @@ const char DEV_HTML[] PROGMEM = R"HTML(
 <div class="wrap">
 
   <header>
-    <h1>ESP32 唤醒器 <em>DEV</em></h1>
+    <h1>ESP32 唤醒器 <em>DEV</em> <span style="font-size:11px;color:#5a6473;font-weight:400" id="ver"></span></h1>
     <nav class="nav">
       <a href="/">← 简单视图</a>
       <a href="/log" target="_blank">原始日志</a>
@@ -708,6 +708,7 @@ const char DEV_HTML[] PROGMEM = R"HTML(
   function render(j){
     // 设备
     $('ip').textContent = j.ip || '-';
+    if (j.version) document.getElementById('ver').textContent = 'v' + j.version;
     var r = j.rssi || 0;
     $('rssi').textContent = r + ' dBm';
     $('rssi').className = 'v ' + (r > -67 ? 'ok' : r > -75 ? 'warn' : 'bad');
@@ -973,7 +974,7 @@ const char CONFIG_HTML[] PROGMEM = R"HTML(
 <div class="wrap">
 
   <header>
-    <h1>ESP32 唤醒器 <em>CONFIG</em></h1>
+    <h1>ESP32 唤醒器 <em>CONFIG</em> <span style="font-size:11px;color:#5a6473;font-weight:400">v@@VER@@</span></h1>
     <nav>
       <a href="/">← 控制台</a>
       <a href="/dev">开发者视图</a>

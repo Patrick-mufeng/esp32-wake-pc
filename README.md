@@ -1,5 +1,6 @@
 # ESP32 网络唤醒电脑
 
+[![Release](https://img.shields.io/github/v/release/Patrick-mufeng/esp32-wake-pc?label=release)](https://github.com/Patrick-mufeng/esp32-wake-pc/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: ESP32](https://img.shields.io/badge/Platform-ESP32-red.svg)](https://www.espressif.com/)
 [![Framework: Arduino](https://img.shields.io/badge/Framework-Arduino-00979D.svg)](https://www.arduino.cc/)
@@ -8,6 +9,9 @@
 用一块 ESP32 把睡着的电脑叫醒。**在家里点网页，在外面发条消息，都能唤醒。**
 
 **零额外硬件** —— 不需要买模块、不需要焊接、不需要拆机。一块 ESP32 开发板 + 一根 USB 线就够。
+
+> 📦 **下载**：[Releases](https://github.com/Patrick-mufeng/esp32-wake-pc/releases) —— SDK 固件和睡眠工具 exe
+> 📝 **版本历史**：[CHANGELOG.md](CHANGELOG.md)
 
 > **第一次用？** 看 [QUICKSTART.md](QUICKSTART.md) —— 5 分钟上手，只讲必需的步骤。
 > 本文档是完整参考，包含原理、远程唤醒、故障排查等全部内容。
@@ -26,6 +30,7 @@
 
 ## 目录
 
+- [下载](#下载)
 - [特性](#特性)
 - [硬件要求](#硬件要求)
 - [快速开始](#快速开始)
@@ -91,6 +96,43 @@ ESP32 本身功耗很低（约 0.5W），用任意手机充电头即可。
 ESP32-WROOM-32 **没有 USB OTG**，无法模拟 USB 键鼠来唤醒电脑
 （有原生 USB OTG 的是 ESP32-S2 / S3 / C3）。本项目走的是网络唤醒这条路，
 不需要那些型号。
+
+---
+
+## 下载
+
+### 从 Releases 下载（推荐给普通用户）
+
+打开 [Releases](https://github.com/Patrick-mufeng/esp32-wake-pc/releases) 页面，
+下载最新的：
+
+| 文件 | 说明 |
+|---|---|
+| `esp32-wake-bridge-v1.0.0.bin` | ESP32 固件（通用版，配置在网页上填） |
+| `SleepNow-v1.0.0.exe` | 睡眠工具（立即睡眠 / 定时睡眠） |
+
+**烧录固件**（不需要装 PlatformIO）：
+
+```powershell
+# 装 esptool
+pip install esptool
+
+# 烧录（注意地址 0x10000）
+python -m esptool --chip esp32 --port COM3 --baud 921600 ^
+  write_flash -z --flash_mode dio --flash_freq 40m --flash_size detect ^
+  0x10000 esp32-wake-bridge-v1.0.0.bin
+```
+
+> ⚠️ Release 里的 bin 是**通用固件**，里面没有任何个人配置。
+> 烧完会自动开热点，用手机配网即可（见下面「快速开始」第 2 步）。
+
+### 从源码编译（推荐给开发者）
+
+```bash
+git clone https://github.com/Patrick-mufeng/esp32-wake-pc.git
+cd esp32-wake-pc/firmware
+pio run -e esp32dev-wol -t upload --upload-port COM3
+```
 
 ---
 

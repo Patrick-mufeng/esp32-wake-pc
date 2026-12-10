@@ -635,6 +635,7 @@ void handleConfig() {
     v = ""; htmlEscape(v, c.ntfyToken);    replaceAll(page, "@@NFTOKEN@@", v.c_str());
 
     replaceAll(page, "@@UDP@@", String(c.udpPort).c_str());
+    replaceAll(page, "@@VER@@", FW_VERSION);
     replaceAll(page, "@@REP@@", String(c.sendRepeat).c_str());
 
     gServer.send(200, "text/html; charset=utf-8", page);
@@ -882,6 +883,7 @@ void jsonEsc(String &out, const char *s) {
 
 void handleStats() {
     String json = "{";
+    json += "\"version\":\"" + String(FW_VERSION) + "\",";
     json += "\"count\":"  + String(g_wakeCount) + ",";
     json += "\"uptime\":" + String(millis()) + ",";
     json += "\"rssi\":"   + String(WiFi.RSSI()) + ",";
@@ -1161,7 +1163,8 @@ void setup() {
 
     Serial.println();
     Serial.println("==========================================");
-    Serial.println(" ESP32 Wake Bridge  (Web + WoWLAN + WoL)");
+    Serial.printf(" %s  v%s\n", FW_NAME, FW_VERSION);
+    Serial.println(" Web + WoWLAN + WoL + Remote Wake");
     Serial.println("=========================================");
     Serial.printf("[cfg] WiFi MAC = %02X:%02X:%02X:%02X:%02X:%02X\n",
                   MAC_WIFI[0], MAC_WIFI[1], MAC_WIFI[2], MAC_WIFI[3], MAC_WIFI[4], MAC_WIFI[5]);

@@ -31,6 +31,9 @@ using System.Windows.Forms;
 
 internal static class SleepNow
 {
+    // 版本号。发 release 时同步改这里和 CHANGELOG.md。
+    public const string Version = "1.0.0";
+
     [DllImport("powrprof.dll", SetLastError = true)]
     private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
 
@@ -66,6 +69,12 @@ internal static class SleepNow
                 case "/dry-run":
                     dryRun = true;
                     continue;
+                case "--version":
+                case "/version":
+                case "-v":
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    Console.WriteLine("SleepNow v" + Version);
+                    return 0;
                 case "--hibernate":
                 case "/hibernate":
                     g_hibernate = true;
@@ -188,7 +197,7 @@ internal static class SleepNow
 
         using (var f = new BorderlessForm())
         {
-            f.Text = "SleepNow";
+            f.Text = "SleepNow v" + SleepNow.Version;
             f.ClientSize = new Size(376, 452);
             f.TopMost = true;
             try { f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }

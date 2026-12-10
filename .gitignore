@@ -30,3 +30,6 @@ desktop.ini
 # ---- 本地配置覆盖（如果你用 config.local.h 之类的方式）----
 firmware/include/config.local.h
 *.local.h
+
+# Release 构建产物（通过 GitHub Releases 分发，不入库）
+_release/
