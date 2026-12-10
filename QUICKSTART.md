@@ -76,6 +76,10 @@ pio run -e esp32dev-wol -t upload --upload-port COM3
 
    **http://192.168.4.1/config**
 
+   > ⚠️ 这个地址**只在能搜到 `ESP32-Wake-Setup` 热点时有效**。
+   > 一旦配好网，设备就连你家 WiFi 了，这个地址会失效。
+   > 那时候要用 `http://<ESP32的IP>/config`（见第四步）
+
 3. 填这几项：
 
    | 字段 | 填什么 |

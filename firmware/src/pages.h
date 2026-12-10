@@ -955,6 +955,11 @@ const char CONFIG_HTML[] PROGMEM = R"HTML(
 
   <div class="banner" id="banner">
     改完点<b>保存并重启</b>。配置存在芯片的 NVS 里，掉电不丢。
+    <div style="margin-top:6px;font-size:11.5px;color:#6b7a94">
+      配好网之后请用 ESP32 的实际 IP 访问本页 ——
+      <code style="background:rgba(255,255,255,.06);padding:1px 5px;border-radius:3px">192.168.4.1</code>
+      只在配网模式（能搜到 ESP32-Wake-Setup 热点）下有效。
+    </div>
   </div>
 
   <div class="msg" id="msg"></div>
