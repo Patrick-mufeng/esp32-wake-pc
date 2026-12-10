@@ -1,14 +1,11 @@
-﻿# 烧录 ESP32 固件（当前只有一套：WoL + Web 控制台）
+﻿# 烧录 ESP32 固件
 #
-# 自动选择烧录方式：
-#   1) 装了 PlatformIO → 编译 + 上传（推荐，改完 config.h 用它）
-#   2) 没装 → 用 esptool 烧 prebuilt/esp32dev-wol.bin
+# 用 PlatformIO 编译并上传（必须）。改完 config.h 后重跑本脚本即可。
 #
 # 用法：
 #   .\flash.ps1 -Port COM3
 #
-# 注意：改完 firmware\include\config.h 后必须用 PlatformIO 重新编译，
-#       prebuilt 里的 bin 不会自动更新。
+# 找不到串口号？设备管理器 -> 端口(COM 和 LPT)，找 CH340 那个。
 
 param(
     [Parameter(Mandatory = $true)]
@@ -65,35 +62,20 @@ if ($pio) {
     exit 0
 }
 
-# ---------- 回退：esptool + 预编译 bin ----------
-Write-Host "未找到 PlatformIO，改用 esptool 烧预编译固件" -ForegroundColor Yellow
-
-$bin = Join-Path $projectDir "prebuilt\esp32dev-wol.bin"
-if (-not (Test-Path $bin)) {
-    throw "固件不存在: $bin"
-}
-
-python -m esptool version 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host ""
-    Write-Host "缺少 esptool。任选其一：" -ForegroundColor Yellow
-    Write-Host "  1) pip install esptool"
-    Write-Host "  2) pip install platformio   （然后重跑本脚本，会自动走编译上传）"
-    exit 1
-}
-
-Write-Host "烧录 -> $Port"
-Write-Host "文件: $bin"
-
-# ESP32-WROOM-32：app 从 0x10000 开始
-python -m esptool --chip esp32 --port $Port --baud $Baud `
-    --before default_reset --after hard_reset `
-    write_flash -z --flash_mode dio --flash_freq 40m --flash_size detect `
-    0x10000 $bin
-
-if ($LASTEXITCODE -eq 0) {
-    Write-Host "完成。按 RST 键或断电重上电启动。" -ForegroundColor Green
-} else {
-    Write-Host "烧录失败，检查串口号/驱动。" -ForegroundColor Red
-    exit $LASTEXITCODE
-}
+# ---------- 没装 PlatformIO ----------
+# 早先这里有个「回退到 esptool + 预编译 bin」的分支，但预编译固件里
+# 烧死了编译时的 WiFi/MAC/IP 配置，对别人没用（自己的设备配置也不该入库）。
+# 所以现在明确要求装 PlatformIO —— 任何改配置的人都必须先编译。
+Write-Host ""
+Write-Host "未找到 PlatformIO。本项目只支持通过 PlatformIO 编译烧录。" -ForegroundColor Yellow
+Write-Host ""
+Write-Host "为什么不用预编译固件：" -ForegroundColor DarkGray
+Write-Host "  固件里写死了 WiFi 密码、网卡 MAC、目标 IP，" -ForegroundColor DarkGray
+Write-Host "  这些值每个人都不一样，必须自己编译。" -ForegroundColor DarkGray
+Write-Host ""
+Write-Host "安装（任选其一）：" -ForegroundColor Cyan
+Write-Host "  1) pip install platformio"
+Write-Host "  2) VS Code + PlatformIO 插件（图形界面，更简单）"
+Write-Host ""
+Write-Host "装好后改 firmware/include/config.h，再重跑本脚本。" -ForegroundColor Cyan
+exit 1

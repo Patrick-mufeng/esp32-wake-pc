@@ -9,8 +9,8 @@
 #endif
 
 // ===================== WiFi（仅 ENABLE_WIFI=1 时使用）=====================
-#define WIFI_SSID   "你的WiFi名称"
-#define WIFI_PASS   "你的WiFi密码"
+#define WIFI_SSID   "YOUR_WIFI_SSID"
+#define WIFI_PASS   "YOUR_WIFI_PASSWORD"
 
 // ===================== 引脚 =====================
 // CH9329 串口（接 ESP32 的 UART2）
@@ -28,7 +28,7 @@
 
 // ===================== 目标电脑 =====================
 // WoL 备用通道用的网卡 MAC（不是 WiFi MAC）
-#define TARGET_MAC      {0x04, 0x0E, 0x3C, 0x97, 0xD2, 0xA0}
+#define TARGET_MAC      {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02}
 #define TARGET_IP       "192.168.1.100"   // 仅用于打印，实际走广播
 
 // ===================== 唤醒动作 =====================
