@@ -940,6 +940,33 @@ const char CONFIG_HTML[] PROGMEM = R"HTML(
   .foot a:hover{color:var(--acc)}
   code{font-family:var(--mono);background:var(--panel2);padding:1px 5px;
        border-radius:3px;font-size:12px;color:#b8c8e0}
+
+  /* 小按钮（扫描用） */
+  button.mini{padding:8px 16px;font-size:12.5px;border-radius:7px;
+              background:var(--panel2);border:1px solid var(--line);
+              color:var(--dim);font-weight:600;white-space:nowrap}
+  button.mini:hover{border-color:var(--acc);color:var(--ink)}
+  button.mini:disabled{opacity:.5;cursor:default}
+
+  /* 可选列表 */
+  .picklist{margin-top:9px;border-radius:8px;overflow:hidden;display:none}
+  .picklist.show{display:block;border:1px solid var(--line)}
+  .picklist .item{display:flex;align-items:center;gap:10px;
+                  padding:9px 12px;cursor:pointer;font-size:12.5px;
+                  background:var(--panel);border-bottom:1px solid var(--line);
+                  transition:background .12s}
+  .picklist .item:last-child{border-bottom:none}
+  .picklist .item:hover{background:var(--panel2)}
+  .picklist .item .ico{flex:none;font-size:14px;width:18px;text-align:center}
+  .picklist .item .main{flex:1;min-width:0}
+  .picklist .item .name{color:var(--ink);font-family:var(--mono);
+                        font-size:12.5px;overflow:hidden;text-overflow:ellipsis;
+                        white-space:nowrap}
+  .picklist .item .sub{color:var(--faint);font-size:11px;margin-top:1px;
+                       font-family:var(--mono)}
+  .picklist .item .tag{flex:none;font-size:10px;padding:1px 6px;border-radius:4px;
+                       background:rgba(63,185,80,.15);color:#7ee787}
+  .picklist .empty{padding:14px;text-align:center;color:var(--faint);font-size:12px}
 </style>
 </head>
 <body>
@@ -970,32 +997,42 @@ const char CONFIG_HTML[] PROGMEM = R"HTML(
       <legend>WiFi</legend>
       <div class="field">
         <label for="ssid">WiFi 名称（SSID）</label>
-        <input type="text" id="ssid" name="ssid" value="@@SSID@@"
-               placeholder="你的 2.4G WiFi 名称" maxlength="32" required>
-        <div class="hint">ESP32 只支持 2.4GHz，不要填 5G 那个</div>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="ssid" name="ssid" value="@@SSID@@"
+                 placeholder="你的 2.4G WiFi 名称" maxlength="32" required
+                 style="flex:1">
+          <button type="button" class="mini" onclick="scanWifi()">扫描</button>
+        </div>
+        <div class="hint">ESP32 只支持 2.4GHz。点「扫描」会列出周边 WiFi，选中自动填</div>
+        <div id="wifiList" class="picklist"></div>
       </div>
       <div class="field">
         <label for="pass">WiFi 密码</label>
         <input type="password" id="pass" name="pass" value="@@PASS@@"
                placeholder="WiFi 密码" maxlength="64">
-        <div class="hint">留空表示开放网络（不推荐）</div>
+        <div class="hint">密码必须手填（没法自动获取）</div>
       </div>
     </fieldset>
 
     <fieldset>
       <legend>目标电脑</legend>
+
       <div class="field">
-        <label for="macw">WiFi 网卡 MAC</label>
-        <input type="text" id="macw" name="macw" value="@@MACW@@"
-               placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
-        <div class="hint">Windows 查法：Get-NetAdapter | Select Name,MacAddress</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <label style="margin:0;flex:1">自动发现</label>
+          <button type="button" class="mini" onclick="scanLan()" id="scanBtn">
+            扫描局域网
+          </button>
+        </div>
+        <div class="hint" style="margin-top:0">
+          扫描会列出同网段所有在线设备，点一下自动填好 IP 和 MAC。
+          <br>标「💻」的是探测到 Windows 端口的，最可能就是你的电脑。
+        </div>
+        <div id="lanList" class="picklist">
+          <div class="empty">点上面的「扫描局域网」开始</div>
+        </div>
       </div>
-      <div class="field">
-        <label for="mace">有线网卡 MAC（可选）</label>
-        <input type="text" id="mace" name="mace" value="@@MACE@@"
-               placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
-        <div class="hint">两块网卡都会发魔术包，谁醒算谁的。没有就留空</div>
-      </div>
+
       <div class="row">
         <div class="field">
           <label for="tip">目标 IP</label>
@@ -1008,7 +1045,23 @@ const char CONFIG_HTML[] PROGMEM = R"HTML(
                  placeholder="192.168.1.101" maxlength="15">
         </div>
       </div>
-      <div class="hint">用于在线状态探测。不填也能唤醒，但页面看不出电脑在不在线</div>
+
+      <div class="row">
+        <div class="field">
+          <label for="macw">WiFi 网卡 MAC</label>
+          <input type="text" id="macw" name="macw" value="@@MACW@@"
+                 placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
+        </div>
+        <div class="field">
+          <label for="mace">有线网卡 MAC（可选）</label>
+          <input type="text" id="mace" name="mace" value="@@MACE@@"
+                 placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
+        </div>
+      </div>
+      <div class="hint">
+        两块网卡都会发魔术包，谁醒算谁的。
+        只有一块网卡时，把同一个 MAC 填进两个框也可以。
+      </div>
     </fieldset>
 
     <fieldset>
@@ -1101,6 +1154,110 @@ const char CONFIG_HTML[] PROGMEM = R"HTML(
 
 <script>
 // 基本的前端校验，减少无效提交（后端还会再校验一次）
+// ---- 扫描 WiFi：列出周边 SSID，点选自动填 ----
+// 注意：ESP32 扫 WiFi 要切信道，实测 10 秒左右，期间会短暂断连。
+// 这是硬件限制不是 bug，所以 UI 上加倒计时提示，别让用户以为卡死。
+function scanWifi(){
+  var box = document.getElementById('wifiList');
+  box.className = 'picklist show';
+  var sec = 0;
+  box.innerHTML = '<div class="empty">扫描中… <span id="wsec">0</span> 秒' +
+                  '<br><span style="font-size:11px">ESP32 扫 WiFi 约需 10 秒，期间可能短暂断连，请耐心等</span></div>';
+  var t = setInterval(function(){
+    sec++;
+    var el = document.getElementById('wsec');
+    if (el) el.textContent = sec;
+  }, 1000);
+
+  fetch('/api/scan-wifi').then(function(r){return r.json();}).then(function(j){
+    clearInterval(t);
+    if (!j.ssids || !j.ssids.length){
+      box.innerHTML = '<div class="empty">没扫到 WiFi</div>';
+      return;
+    }
+    var h = '';
+    j.ssids.forEach(function(s){
+      var cls = s.enc ? '🔒' : '📶';
+      h += '<div class="item" onclick="pickSsid(this)" data-s="' + esc(s.s) + '">' +
+           '<span class="ico">' + cls + '</span>' +
+           '<span class="main"><span class="name">' + esc(s.s) + '</span>' +
+           '<span class="sub">' + s.r + ' dBm · ch' + s.ch + '</span></span>' +
+           (s.enc ? '<span class="tag">加密</span>' : '') +
+           '</div>';
+    });
+    box.innerHTML = h;
+  }).catch(function(){
+    clearInterval(t);
+    box.innerHTML = '<div class="empty">扫描失败（可能已断连），重试一次</div>';
+  });
+}
+
+function pickSsid(el){
+  document.getElementById('ssid').value = el.getAttribute('data-s');
+  document.getElementById('wifiList').className = 'picklist';
+  document.getElementById('pass').focus();
+}
+
+// ---- 扫描局域网：列出设备，点选自动填 IP + MAC ----
+function scanLan(){
+  var btn = document.getElementById('scanBtn');
+  var box = document.getElementById('lanList');
+  btn.disabled = true;
+  btn.textContent = '扫描中…';
+  box.className = 'picklist show';
+  box.innerHTML = '<div class="empty">正在扫描网段，约 3-5 秒…</div>';
+
+  fetch('/api/scan-lan').then(function(r){return r.json();}).then(function(j){
+    btn.disabled = false;
+    btn.textContent = '重新扫描';
+    if (!j.devices || !j.devices.length){
+      box.innerHTML = '<div class="empty">没发现设备。确认 ESP32 和目标机在同一网段</div>';
+      return;
+    }
+    var h = '';
+    j.devices.forEach(function(d){
+      h += '<div class="item" onclick="pickDevice(this)" data-ip="' + d.ip +
+           '" data-mac="' + d.mac + '">' +
+           '<span class="ico">' + (d.win ? '💻' : '•') + '</span>' +
+           '<span class="main"><span class="name">' + d.ip + '</span>' +
+           '<span class="sub">' + d.mac + '</span></span>' +
+           (d.win ? '<span class="tag">可能是电脑</span>' : '') +
+           '</div>';
+    });
+    box.innerHTML = h;
+  }).catch(function(){
+    btn.disabled = false;
+    btn.textContent = '扫描局域网';
+    box.innerHTML = '<div class="empty">扫描失败，重试一次</div>';
+  });
+}
+
+function pickDevice(el){
+  var ip  = el.getAttribute('data-ip');
+  var mac = el.getAttribute('data-mac');
+  // 主 IP 空着就填主 IP，否则填备用
+  var tip = document.getElementById('tip');
+  var tipa = document.getElementById('tipa');
+  if (!tip.value.trim()) tip.value = ip;
+  else if (!tipa.value.trim() && tipa.value !== ip) tipa.value = ip;
+
+  // 主 MAC 空着填主 MAC，否则填备用；满了就覆盖主
+  var macw = document.getElementById('macw');
+  var mace = document.getElementById('mace');
+  if (!macw.value.trim() || macw.value.trim().toUpperCase() === mac.toUpperCase()) macw.value = mac;
+  else if (!mace.value.trim()) mace.value = mac;
+  else macw.value = mac;
+
+  el.style.background = 'rgba(63,185,80,.15)';
+  setTimeout(function(){ el.style.background = ''; }, 600);
+}
+
+function esc(s){
+  return String(s).replace(/[<>&"]/g, function(c){
+    return {'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c];
+  });
+}
+
 document.getElementById('f').addEventListener('submit', function(e){
   var msg = document.getElementById('msg');
   function fail(t){ e.preventDefault(); msg.className='msg err'; msg.textContent=t; return false; }

@@ -35,6 +35,7 @@ extern "C" {
 #include "pages.h"
 #include "mqtt_wake.h"
 #include "ntfy_wake.h"
+#include "lanscan.h"
 
 namespace {
 
@@ -557,6 +558,10 @@ void handleRoot() {
     gServer.send_P(200, "text/html; charset=utf-8", PAGE_HTML);
 }
 
+// 前置声明：jsonEsc 定义在 handleStats 附近，但 handleScan/handleScanWifi
+// 在它前面就要用。C++ 需要先声明。
+void jsonEsc(String &out, const char *s);
+
 void handleDev() {
     gServer.send_P(200, "text/html; charset=utf-8", DEV_HTML);
 }
@@ -761,6 +766,60 @@ void handleConfigSave() {
         delay(600);
         ESP.restart();
     }
+}
+
+// 局域网设备扫描（配置页的「自动发现」按钮调这个）
+// 返回 JSON: {"devices":[{"ip":"...","mac":"...","win":true},...]}
+void handleScan() {
+    int n = lanscan::scan();
+
+    String json = "{\"devices\":[";
+    for (int i = 0; i < n; i++) {
+        const lanscan::Device *d = lanscan::at(i);
+        if (!d) continue;
+        if (i) json += ',';
+        json += "{\"ip\":\"";
+        json += d->ip;
+        json += "\",\"mac\":\"";
+        json += d->mac;
+        json += "\",\"win\":";
+        json += d->isWindows ? "true" : "false";
+        json += "}";
+    }
+    json += "]}";
+
+    gServer.send(200, "application/json", json);
+    logEvent("scan: %d devices", n);
+}
+
+// WiFi 扫描（配置页的「扫描 WiFi」按钮调这个）
+// 返回 JSON: {"ssids":[{"s":"名称","r":-58,"ch":6,"enc":true},...]}
+//
+// 用 scanNetworks(false) = 被动扫描，只收信标不做主动探测。
+// 主动扫描（true）虽然能发现隐藏网络，但要 10 秒以上，还会打断 STA 连接。
+// 对「选一个要连的 WiFi」这个用途，被动扫描（约 2-3 秒）完全够。
+void handleScanWifi() {
+    int n = WiFi.scanNetworks(false);
+
+    String json = "{\"ssids\":[";
+    int emitted = 0;
+    for (int i = 0; i < n; i++) {
+        String ssid = WiFi.SSID(i);
+        if (ssid.length() == 0) continue;
+        if (emitted) json += ',';
+        json += "{\"s\":";
+        jsonEsc(json, ssid.c_str());
+        json += ",\"r\":" + String(WiFi.RSSI(i));
+        json += ",\"ch\":" + String(WiFi.channel(i));
+        json += ",\"enc\":" + String(WiFi.encryptionType(i) != WIFI_AUTH_OPEN ? "true" : "false");
+        json += "}";
+        emitted++;
+        if (emitted >= 20) break;
+    }
+    json += "]}";
+
+    WiFi.scanDelete();
+    gServer.send(200, "application/json", json);
 }
 
 // 重启（配置保存后用）
@@ -1120,6 +1179,8 @@ void setup() {
     gServer.on("/config", HTTP_GET,  handleConfig);
     gServer.on("/config", HTTP_POST, handleConfigSave);
     gServer.on("/reboot", HTTP_GET,  handleReboot);
+    gServer.on("/api/scan-lan",  HTTP_GET, handleScan);
+    gServer.on("/api/scan-wifi", HTTP_GET, handleScanWifi);
     gServer.onNotFound(handleNotFound);
 
     const char *ssid = settings::get().wifiSsid;
