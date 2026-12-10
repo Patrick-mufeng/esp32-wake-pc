@@ -39,21 +39,42 @@ static bool     s_started      = false;
 static bool     s_connected    = false;
 static uint32_t s_lastTryMs    = 0;
 static uint32_t s_lastOkMs     = 0;
+static uint32_t s_lastPingMs   = 0;
 static uint32_t s_msgCount     = 0;
 static uint32_t s_connCount    = 0;
 static uint32_t s_dropCount    = 0;
 static char     s_lastMsg[64]  = {0};
+// 心跳主题：由主主题派生，形如 "<topic>/hb"。
+// 用它发一条空载荷来强制写 socket，验证连接是否真的活着。
+static char     s_pingTopic[96] = {0};
+// 心跳是否收到回环确认。发了但不回来说明连接是单向死掉的。
+static bool     s_pingAcked     = false;
+// 连续多少轮没收到心跳回环
+static uint8_t  s_pingMisses    = 0;
 
 // 重连间隔：失败后等 5 秒再试，避免疯狂重连拖慢主循环
 #define RECONNECT_MS 5000
 
+// 应用层心跳间隔。必须明显小于 keepalive，才能在 broker 判定超时之前
+// 自己发现问题。25 秒 + keepalive 60 秒的组合，最坏 25 秒内能察觉断线。
+#define PING_INTERVAL_MS 25000
+
 void begin(WakeHandler handler) {
     s_onWake = handler;
     s_mqtt.setServer(MQTT_HOST, MQTT_PORT);
-    s_mqtt.setKeepAlive(60);      // 60 秒心跳，省流量
+    s_mqtt.setKeepAlive(30);      // 30 秒心跳，比默认 15 秒宽松但比 60 秒更积极
     s_mqtt.setSocketTimeout(3);   // socket 读超时 3 秒，别用默认的 15 秒
 
+    // 心跳主题 = 主主题 + "/hb"。用它做应用层探活。
+    snprintf(s_pingTopic, sizeof(s_pingTopic), "%s/hb", MQTT_TOPIC);
+
     s_mqtt.setCallback([](char *topic, uint8_t *payload, unsigned int len) {
+        // 心跳消息：只知道收到了，不需要处理
+        if (strncmp(topic, s_pingTopic, strlen(s_pingTopic)) == 0) {
+            s_pingAcked = true;
+            return;
+        }
+
         // 保留一份副本，保证以 0 结尾
         char buf[96];
         unsigned int n = (len < sizeof(buf) - 1) ? len : sizeof(buf) - 1;
@@ -96,14 +117,79 @@ void poll() {
 
     // WiFi 没连上时不要尝试 MQTT，否则会卡住
     if (WiFi.status() != WL_CONNECTED) {
-        if (s_connected) { s_connected = false; s_dropCount++; }
+        if (s_connected) {
+            s_connected = false;
+            s_dropCount++;
+            Serial.println("[mqtt] wifi lost -> mark disconnected");
+        }
+        // WiFi 重连后，这里会把 s_lastTryMs 清零，让 MQTT 立即重试，
+        // 而不是傻等 5 秒。同时丢弃底层 TCP（它绑的是旧 IP）。
+        s_lastTryMs  = 0;
+        s_lastPingMs = 0;
         return;
+    }
+
+    const uint32_t now = millis();
+
+    // ---- 半开连接检测（这是最容易被忽略的坑）----
+    //
+    // PubSubClient 2.8 的 connected() 只检查本地 socket：
+    //     rc = (int)_client->connected();
+    //     return rc && (this->_state == MQTT_CONNECTED);
+    // 对端（broker）静默消失时，本地 socket 看不出异常，于是 ESP32 永远
+    // 认为自己在线 —— 结果就是「状态显示已连接，但消息永远收不到」。
+    //
+    // 实测症状：电脑睡眠 185 秒期间发消息，msgs 一个都没涨，
+    // 而 drops=0（说明它从来没意识到自己掉线了）。
+    //
+    // 对策：应用层主动探活。PubSubClient 没有公开的 ping()，所以用
+    // 「向自己的心跳主题 publish 一条消息」来强制写 socket：
+    //   - 写失败（返回 false / state 变化）→ 连接已死，强制重连
+    //   - 写成功 → 这条消息会立刻被自己订阅收到，等于验证了双向通路
+    //
+    // 心跳主题由主主题派生，避免和用户的唤醒主题混在一起。
+    if (s_connected) {
+        if ((now - s_lastPingMs) >= PING_INTERVAL_MS) {
+            const bool prevAcked = s_pingAcked;
+            s_lastPingMs = now;
+            s_pingAcked  = false;   // 期待这一轮能收到回环
+
+            // 向心跳主题发一条空载荷。publish() 会真正往 socket 写数据，
+            // 半开连接在这里会暴露。因为自己也订阅了这个主题，broker 会
+            // 立刻把消息投回来 —— 收到才算双向通路正常。
+            bool writeOk = s_mqtt.publish(s_pingTopic, nullptr, 0, true);
+            bool sockOk  = s_tcp.connected();
+
+            if (!writeOk || !sockOk || s_mqtt.state() != MQTT_CONNECTED) {
+                Serial.printf("[mqtt] health fail (write=%d sock=%d state=%d) -> reconnect\n",
+                              (int)writeOk, (int)sockOk, s_mqtt.state());
+                s_mqtt.disconnect();
+                s_connected = false;
+                s_dropCount++;
+                s_lastTryMs = 0;   // 立刻重连，不等 5 秒
+                return;
+            }
+
+            // 上一轮发了心跳但现在还没收到回环 → 连接是单向死的。
+            // 给两轮宽限（第一次发出去可能刚好赶上调度延迟）。
+            if (!prevAcked && s_pingMisses >= 2) {
+                Serial.printf("[mqtt] no heartbeat echo for %u rounds -> reconnect\n",
+                              s_pingMisses);
+                s_mqtt.disconnect();
+                s_connected = false;
+                s_dropCount++;
+                s_pingMisses = 0;
+                s_lastTryMs  = 0;
+                return;
+            }
+            if (prevAcked) s_pingMisses = 0;
+            else if (s_pingMisses < 255) s_pingMisses++;
+        }
     }
 
     if (!s_mqtt.connected()) {
         if (s_connected) { s_connected = false; s_dropCount++; }
 
-        const uint32_t now = millis();
         if (s_lastTryMs != 0 && (now - s_lastTryMs) < RECONNECT_MS) return;
         s_lastTryMs = now;
 
@@ -116,11 +202,17 @@ void poll() {
         bool ok = s_mqtt.connect(MQTT_CLIENT_ID, nullptr, nullptr,
                                  nullptr, 0, false, nullptr, true);
         if (ok) {
-            s_connected = true;
+            s_connected  = true;
             s_connCount++;
-            s_lastOkMs = millis();
-            Serial.printf("[mqtt] connected, subscribing %s\n", MQTT_TOPIC);
+            s_lastOkMs   = millis();
+            s_lastPingMs = millis();
+            s_pingAcked  = false;
+            s_pingMisses = 0;
+            Serial.printf("[mqtt] connected, subscribing %s + %s\n",
+                          MQTT_TOPIC, s_pingTopic);
+            // 订阅唤醒主题，以及心跳主题（用来确认连接是双向通的）
             s_mqtt.subscribe(MQTT_TOPIC, 1);
+            s_mqtt.subscribe(s_pingTopic, 0);
         } else {
             Serial.printf("[mqtt] connect failed rc=%d\n", s_mqtt.state());
         }

@@ -33,6 +33,7 @@ extern "C" {
 #include "config.h"
 #include "pages.h"
 #include "mqtt_wake.h"
+#include "ntfy_wake.h"
 
 namespace {
 
@@ -83,7 +84,7 @@ enum Phase : uint8_t {
 };
 
 enum Source : uint8_t {
-    SRC_WEB = 0, SRC_SERIAL, SRC_UDP, SRC_BUTTON, SRC_LOOP, SRC_DELAY, SRC_MQTT
+    SRC_WEB = 0, SRC_SERIAL, SRC_UDP, SRC_BUTTON, SRC_LOOP, SRC_DELAY, SRC_MQTT, SRC_NTFY
 };
 
 const char *phaseName(uint8_t p) {
@@ -104,6 +105,7 @@ const char *sourceName(uint8_t s) {
         case SRC_BUTTON: return "button";
         case SRC_LOOP:   return "loop";
         case SRC_MQTT:   return "mqtt";
+        case SRC_NTFY:   return "ntfy";
         default:         return "delay";
     }
 }
@@ -698,6 +700,23 @@ void handleStats() {
     json += "\"mqtt\":{\"on\":false,\"msgs\":0,\"conns\":0,\"drops\":0,\"topic\":\"\",\"last\":\"\"},";
 #endif
 
+#if NTFY_ENABLED
+    // ntfy 通道状态（给 iOS 快捷指令用）
+    json += "\"ntfy\":{";
+    json += "\"on\":"   + String(ntfywake::ok() ? "true" : "false") + ",";
+    json += "\"ok\":"   + String(ntfywake::okCount()) + ",";
+    json += "\"fail\":" + String(ntfywake::failCount()) + ",";
+    json += "\"wakes\":" + String(ntfywake::wakeCount()) + ",";
+    json += "\"topic\":";
+    jsonEsc(json, NTFY_TOPIC);
+    json += ",";
+    json += "\"err\":";
+    jsonEsc(json, ntfywake::lastErr());
+    json += "},";
+#else
+    json += "\"ntfy\":{\"on\":false,\"ok\":0,\"fail\":0,\"wakes\":0,\"topic\":\"\",\"err\":\"\"},";
+#endif
+
     // 事件日志（按时间顺序）
     json += "\"log\":[";
     for (uint8_t i = 0; i < g_logCount; i++) {
@@ -805,6 +824,17 @@ static void onMqttWake(uint16_t loopSec, const char *reason) {
     logEvent("mqtt wake (loop=%u)", loopSec);
 }
 
+// ============================================================ ntfy 回调
+// 同样是「只设标志位」。ntfy poll() 会在 loop 里同步发 HTTP 请求（最多
+// 阻塞几秒），所以更不能在这里做重活 —— 否则会把网页一起拖住。
+static void onNtfyWake(uint16_t loopSec, const char *reason) {
+    g_pendingSrc   = SRC_NTFY;
+    g_pendingLoop  = loopSec;
+    g_pendingDelay = 0;
+    g_pendingStart = true;
+    logEvent("ntfy wake (loop=%u)", loopSec);
+}
+
 } // namespace
 
 // ============================================================ setup
@@ -853,6 +883,12 @@ void setup() {
         Serial.printf("[mqtt] %s:%u  topic=%s\n", MQTT_HOST, MQTT_PORT, MQTT_TOPIC);
 #endif
 
+#if NTFY_ENABLED
+        // 远程唤醒：ntfy 通道，给 iOS 快捷指令用（HTTP 轮询）
+        ntfywake::begin(onNtfyWake);
+        Serial.printf("[ntfy] https://%s/%s\n", NTFY_HOST, NTFY_TOPIC);
+#endif
+
         gServer.on("/",       HTTP_GET,  handleRoot);
         gServer.on("/wake",   HTTP_POST, handleWake);
         gServer.on("/stats",  HTTP_GET,  handleStats);
@@ -884,6 +920,15 @@ void loop() {
     // ---- 远程唤醒（MQTT 推送）----
     // 非阻塞：断线时只在重试间隔到了才尝试连接，不会拖慢上面的 handleClient
     if (MQTT_ENABLED) mqttwake::poll();
+
+#if NTFY_ENABLED
+    // ---- 远程唤醒（ntfy 轮询，给 iOS 快捷指令）----
+    // 必须传 g_job.active：发包期间跳过轮询。
+    // HTTPClient::GET() 是同步阻塞的（TLS + 等响应最坏 4 秒），
+    // 如果让它插进发包过程，会把 52 包的节奏从 1.3 秒拖到 50 秒以上。
+    // 实测踩过这个坑，别改掉 busy 参数。
+    ntfywake::poll(g_job.active);
+#endif
 
     // ---- 处理新的唤醒请求（在 HTTP 回调之外做，避免阻塞响应）----
     if (g_pendingStart) {

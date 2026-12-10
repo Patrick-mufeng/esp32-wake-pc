@@ -77,3 +77,37 @@
 // （0 = 单次爆发。设成 20 可以让唤醒更可靠）
 #define MQTT_DEFAULT_LOOP   0
 
+// ============================================================
+//  远程唤醒（ntfy 通道 / 给 iOS 快捷指令用）
+// ============================================================
+// 为什么还要一条 ntfy：
+//   iOS「快捷指令」只能发 HTTP，不能建裸 TCP，所以发不了 MQTT。
+//   想让 iPhone 一键唤醒、不装第三方 App、不付费，
+//   就需要一条「HTTP 可达」的路。ntfy.sh 免费、无需账号。
+//
+// 两条通道互不干扰，任一可用就能唤醒：
+//   MQTT —— 推送，最快（实测 184ms），给安卓 App / 脚本
+//   ntfy —— 轮询（3 秒一次），给 iOS 快捷指令
+//
+// 实测：ntfy POST 平均 344ms，端到端约 1.1 秒；
+//       加上 3 秒轮询间隔，最坏 4 秒左右触发。
+//
+// iOS 快捷指令里配一次就行：
+//   动作   「获取 URL 内容」
+//   URL    https://ntfy.sh/<你的 NTFY_TOPIC>
+//   方法   POST
+//   请求体 <你的 NTFY_TOKEN>
+//
+// 不想用这条通道就把 NTFY_ENABLED 设为 0。
+#define NTFY_ENABLED        1
+#define NTFY_HOST           "ntfy.sh"
+
+// 话题名：改成你自己的随机串（和 MQTT 主题故意分开，别共用）
+#define NTFY_TOPIC          "CHANGE_ME_NTFY_TOPIC"
+
+// 校验串：消息内容必须包含它才会执行唤醒
+#define NTFY_TOKEN          "CHANGE_ME_NTFY_TOKEN"
+
+// 收到后默认循环发包的秒数（0 = 单次爆发）
+#define NTFY_DEFAULT_LOOP   0
+

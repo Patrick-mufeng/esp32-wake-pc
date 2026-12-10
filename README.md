@@ -189,7 +189,22 @@ Windows 上跑一次（需要管理员权限）：
 | 动态 DNS + 端口映射 | 同上，且要维护 |
 | 自建服务器中转 | 要一台服务器，违背「零成本」 |
 
-### 采用的方案：MQTT 推送
+### 两条通道，任选其一
+
+固件同时支持两条远程通道，**互不干扰，任一可用就能唤醒**：
+
+| 通道 | 机制 | 实测延迟 | 适合谁 |
+|---|---|---|---|
+| **MQTT** | 推送（TCP 长连接） | 1 秒内 | 安卓 App、脚本、电脑 |
+| **ntfy** | 轮询（HTTP，3 秒一次） | 2-4 秒 | **iOS 快捷指令**（不装任何 App） |
+
+> 为什么要两条：iOS「快捷指令」只能发 HTTP，**不能建裸 TCP**，
+> 所以发不了 MQTT。想让 iPhone 一键唤醒、不装第三方 App、不付费，
+> 就必须有一条 HTTP 可达的路 —— 那就是 ntfy。
+
+---
+
+## 通道一：MQTT（推送，最快）
 
 ```
 你（手机，在外面）
@@ -218,50 +233,163 @@ ESP32（订阅着某个主题，一直等着）
 
 ### 配置
 
-编辑 `firmware/include/config.h`：
+编辑 `firmware/include/config.h`，两条通道各自独立：
 
 ```c
+// ---- MQTT 通道（推送，最快）----
 #define MQTT_ENABLED        1
 #define MQTT_HOST           "broker.emqx.io"
 #define MQTT_PORT           1883
-
-// 主题名：改成你自己的随机串，别用 wake/pc 这种
-#define MQTT_TOPIC          "wake/CHANGE_ME_TO_RANDOM_STRING"
-
-// 校验串：消息内容必须包含它才执行唤醒
-#define MQTT_TOKEN          "CHANGE_ME_TOO"
-
-// 收到消息后默认循环发包的秒数（0 = 单次爆发）
+#define MQTT_TOPIC          "wake/CHANGE_ME_TO_RANDOM_STRING"   // 改！
+#define MQTT_TOKEN          "CHANGE_ME_TOO"                     // 改！
 #define MQTT_DEFAULT_LOOP   0
+
+// ---- ntfy 通道（HTTP 轮询，给 iOS 快捷指令）----
+#define NTFY_ENABLED        1
+#define NTFY_HOST           "ntfy.sh"
+#define NTFY_TOPIC          "CHANGE_ME_NTFY_TOPIC"              // 改！
+#define NTFY_TOKEN          "CHANGE_ME_NTFY_TOKEN"              // 改！
+#define NTFY_DEFAULT_LOOP   0
 ```
 
-> 生成随机串：`openssl rand -hex 12` 或随便敲一串 16 位以上。  
-> 主题名和 token 都改掉，两者一起构成访问控制。
+> 生成随机串：`openssl rand -hex 8`，或者随便敲一串 12 位以上。
+> **四个值（两个 topic + 两个 token）都要改**，它们共同构成访问控制。
+> 不想用某条通道就把对应的 `*_ENABLED` 设为 0。
 
-### 怎么发消息
+**校验规则（两条通道一致）**：消息内容里**包含** token 就触发，
+不是必须完全等于。所以下面这些都有效：
 
-**手机装 MQTT 客户端**（推荐，一次配置长期用）：
+| 发送内容 | 结果 |
+|---|---|
+| `你的token` | ✅ 触发 |
+| `wake 你的token` | ✅ 触发 |
+| `叫醒电脑 你的token` | ✅ 触发 |
+| `你的token for=20` | ✅ 触发且持续发 20 秒 |
+| `随便什么文字` | ❌ 拒绝 |
+| 空消息 | ❌ 拒绝 |
 
-| App | 平台 | 说明 |
+---
+
+## 通道二：ntfy（给 iOS 快捷指令，不用装 App）
+
+```
+iPhone 快捷指令
+    │ HTTP POST（系统自带动作，不需要任何第三方 App）
+    ▼
+ntfy.sh（免费，无需注册）
+    │ ESP32 每 3 秒拉一次
+    ▼
+ESP32 → 唤醒电脑
+```
+
+**为什么需要这条**：iOS 快捷指令只能发 HTTP 请求，建不了裸 TCP 连接，
+所以发不了 MQTT。ntfy 提供了 HTTP 写入 + HTTP 读取，正好补上这一环。
+
+**实测延迟**（2026-12-10）：
+
+| 环节 | 耗时 |
+|---|---|
+| HTTP POST 到 ntfy | 344 ms（预热后） |
+| ESP32 轮询间隔 | 最坏 3 秒 |
+| **端到端** | **2-4 秒** |
+
+### iOS 快捷指令配置（三步）
+
+**第一步：建快捷指令**
+
+打开「快捷指令」App → 右上角 **+** → 添加动作 → 搜索「**获取 URL 内容**」
+
+**第二步：填参数**
+
+| 字段 | 值 |
+|---|---|
+| URL | `https://ntfy.sh/你的NTFY_TOPIC` |
+| 方法 | `POST` |
+| 请求体 | `你的NTFY_TOKEN` |
+
+（点开「显示更多」才能看到「方法」和「请求体」）
+
+**第三步：放到桌面**
+
+快捷指令详情页 → 右上角分享图标 → **添加到主屏幕**
+
+现在桌面有个图标，**锁屏都能点，一下唤醒电脑**。
+
+### 进阶：Siri 语音 & 自动化
+
+在快捷指令 App 里还能：
+
+- **改名字**：把快捷指令命名为「叫醒电脑」，然后说「**嘿 Siri，叫醒电脑**」
+- **自动化**：设置「到达某地自动执行」「每天某时自动执行」
+
+---
+
+## 各平台怎么用（汇总）
+
+### 安卓
+
+安卓生态开放，商店里搜 `MQTT` 就有大量免费客户端。推荐：
+
+| App | 来源 | 说明 |
 |---|---|---|
-| MQTTX | iOS / Android | 官方客户端，能保存连接配置 |
-| EasyMQTT | iOS | 极简，可配合快捷指令 |
-| IoT MQTT Panel | Android | 可做成按钮面板 |
+| **MQTT Explorer** | [GitHub](https://github.com/thomasnordquist/MQTT-Explorer)（CC-BY-4.0，4.1k★） | 功能最全，可查可发 |
+| **Home Assistant** | [GitHub](https://github.com/home-assistant/android)（Apache-2.0，4.1k★） | 完整智能家居平台 |
+| **IoT MQTT Panel** | Google Play（免费） | 可做成按钮面板，适合天天用 |
 
-配置：服务器 `broker.emqx.io`，端口 `1883`，无认证，
-然后往你的主题发布一条内容为 `<你的token>` 的文本。
+配置（以任意 MQTT 客户端为例）：
 
-**命令行测试**（仓库里带了一个最小实现，不需要装任何库）：
+```
+服务器   broker.emqx.io
+端口     1883
+Client ID  随便填，例如 android-wake
+用户名    留空
+密码      留空
+主题     wake/你的MQTT_TOPIC
+消息     你的MQTT_TOKEN
+```
+
+> 想要完全开源的方案，用 F-Droid 搜索 `MQTT`，能装到不带追踪的纯开源客户端。
+
+### iOS
+
+| 方式 | 要不要装 App | 要不要付费 | 延迟 |
+|---|---|---|---|
+| **快捷指令 + ntfy** | ❌ 不用 | ❌ 免费 | 2-4 秒 |
+| MQTT 客户端 App | ✅ 要 | 多数免费 | 1 秒内 |
+
+**推荐用快捷指令 + ntfy** —— 系统自带，不装任何第三方 App，完全免费。
+
+如果就想用 MQTT（更快），App Store 中国区实测能搜到这些免费客户端：
+
+| App | 开发者 | 备注 |
+|---|---|---|
+| **EasyMQTT** | Luca Kaufmann | 4.5★，支持 Siri 快捷指令 |
+| **MQTTool** | Brent Petit | 极简 |
+| **IoT MQTT Panel** | Rahul Kundu | 可做按钮面板 |
+| **MQTT 连接调试助手** | 小玲 王 | 中文界面 |
+
+> 注意：EasyMQTT 的「Siri 快捷指令」功能可能需要内购解锁。
+> 如果要完全免费且不想折腾，直接用上面的 ntfy 方案。
+
+### 电脑 / 命令行
 
 ```powershell
+# MQTT 通道
 .\windows\send-mqtt-wake.ps1 -Topic "wake/你的随机串" -Token "你的token"
+
+# ntfy 通道（模拟 iOS 快捷指令）
+Invoke-WebRequest "https://ntfy.sh/你的NTFY_TOPIC" -Method POST -Body "你的NTFY_TOKEN"
 ```
 
-**支持在消息里指定循环时长**：
+### 浏览器（任何设备）
+
+直接在地址栏访问（GET 也能发，ntfy 支持）：
 
 ```
-mytoken for=20      → 唤醒并持续发 20 秒
+https://ntfy.sh/你的NTFY_TOPIC/publish?message=你的NTFY_TOKEN
 ```
+
+把它存成书签，任何设备的浏览器都能一键唤醒。
 
 ### 安全说明
 
@@ -273,14 +401,22 @@ mytoken for=20      → 唤醒并持续发 20 秒
 
 实测：发一条不带 token 的消息，ESP32 记下消息但不执行唤醒（`msgs` 增加、`count` 不变）。
 
+> ntfy 通道同理 —— 话题名是公开的，靠 topic 随机性 + 消息内 token 双层防护。
+
 ### 可靠性
 
 | 场景 | 表现 |
 |---|---|
 | 路由器重启 | ESP32 自动重连 WiFi，然后自动重连 MQTT（5 秒间隔重试） |
 | broker 短暂不可用 | 同上，恢复后自动续上 |
-| 断线期间发的消息 | **会丢**（QoS 0 不持久化）。重要场景可改 QoS 1 + 保留消息 |
-| 怎么看状态 | `/dev` 页面的「远程通道 (MQTT)」卡片，或串口 `mqtt` 命令 |
+| **MQTT 半开连接** | 每 25 秒做一次双向心跳（向 `<topic>/hb` 发一条并等待回环）。连续 2 轮收不到回环就强制重连 —— 解决「状态显示已连接但消息收不到」这个经典问题 |
+| 断线期间发的消息 | **会丢**（MQTT QoS 0 不持久化）。重要场景可改 QoS 1 + 保留消息 |
+| 怎么看状态 | `/dev` 页面的「远程通道」卡片，或串口 `mqtt` 命令 |
+
+> **ntfy 通道的坑（已修复）**：`HTTPClient::GET()` 是同步阻塞的（TLS + 等响应
+> 最坏 4 秒）。如果让它插进发包过程，会把 52 包的节奏从 1.3 秒拖到 50 秒以上，
+> 电脑根本来不及醒。所以固件里 `ntfywake::poll(g_job.active)` 会在发包期间跳过
+> 轮询 —— 改代码时别把这个参数去掉。
 
 ### 串口诊断
 
@@ -452,7 +588,8 @@ esp32-wake-pc/
 ├── firmware/                      ★ 主固件
 │   ├── include/config.h           ← 你唯一需要改的文件（含 MQTT 配置）
 │   ├── src/main.cpp               发包状态机、在线探测、事件日志、HTTP 路由
-│   ├── src/mqtt_wake.h            远程唤醒（MQTT 订阅，非阻塞重连）
+│   ├── src/mqtt_wake.h            远程通道一：MQTT 订阅（推送 + 双向心跳）
+│   ├── src/ntfy_wake.h            远程通道二：ntfy 轮询（给 iOS 快捷指令）
 │   ├── src/pages.h                两个网页（自包含，无 CDN）
 │   └── platformio.ini
 ├── sleep-tool/                    睡眠工具（可选立即 / 定时，C# WinForms）
@@ -478,25 +615,38 @@ esp32-wake-pc/
 - **唤醒不是 100% 成功**：取决于 BIOS 设置和网卡驱动，第一次可能需要
   在 BIOS 里手动开启相关选项
 - **局域网无认证**：同网段内任何人都能访问网页触发唤醒。
-  出门在外那条路（MQTT）有主题名 + token 两层防护，局域网这条没有
+  远程通道（MQTT / ntfy）有话题名 + token 两层防护，局域网这条没有
 - **MQTT 断线期间的消息会丢**：QoS 0 不持久化。如果需要「必定送达」，
   改成 QoS 1 并在 ESP32 端做去重（会稍微复杂一些）
+- **ntfy 通道延迟较高**：2-4 秒（3 秒轮询 + 网络往返），比 MQTT 慢。
+  它是为「iOS 快捷指令不装 App」这个场景准备的，介意延迟就用 MQTT
+- **ntfy.sh 是国外服务**：首次握手稍慢，但预热后 POST 只要 344ms
 
 ---
 
-## 远程唤醒方案对比（为什么选 MQTT）
+## 远程唤醒方案对比（为什么选 MQTT + ntfy）
 
-调研时实测了多种方案，数据供参考（2026-12-09，从本机到各服务）：
+调研时实测了多种方案，数据供参考：
 
 | 方案 | 机制 | 实测延迟 | 自建服务 | 备注 |
 |---|---|---|---|---|
-| **MQTT（本方案）** | **推送** | **1 秒内触发** | 否 | 公共 broker，免费 |
-| HTTP 轮询（GitHub raw） | 轮询 | 平均 500ms + 轮询周期 | 否 | 免费，但最坏要等一个周期 |
-| ntfy.sh | 轮询 / 流式 | 建连 2.3 秒 | 否 | 国内偏慢 |
-| DNS TXT | 轮询 | ~120ms | 否 | 需要自己的域名 |
-| 端口映射 / DDNS | 直连 | 最低 | 需公网 IP | 多数宽带是 CGNAT，且暴露设备 |
+| **MQTT** | **推送** | **1 秒内** | 否 | 公共 broker，免费。**最终采用** |
+| **ntfy.sh** | 轮询 / 流式 | 2-4 秒 | 否 | 免费、HTTP 可达。**最终采用（给 iOS）** |
+| HTTP 轮询（GitHub raw） | 轮询 | 500ms + 轮询周期 | 否 | 可用，但写入要 token |
+| DNS TXT | 轮询 | ~120ms | 否 | 最快，但需要自己的域名 |
+| Bark | 单向推送 | — | 否 | ❌ 只能推到手机，ESP32 读不到 |
+| 端口映射 / DDNS | 直连 | 最低 | 需公网 IP | 多数宽带是 CGNAT |
+| 企业微信 / 钉钉 / 飞书机器人 | HTTP 写入 | 108-198ms | 否 | ❌ 只推给 App，不提供读取接口 |
 
-**结论**：MQTT 是唯一同时满足「推送」「零成本」「无需公网 IP」的方案。
+**为什么不只用一个**：
+
+- MQTT 最快，但 iOS 快捷指令发不了（只能 HTTP）
+- ntfy 慢一点，但 HTTP 可达，**iOS 不装 App 也能用**
+- 两条并存，覆盖所有平台，成本为零
+
+> 做过但排除的方案：Bark（单向，ESP32 读不到）、
+> 企业微信/钉钉/飞书机器人（同样只推不读）、
+> 公共 MQTT broker 的 REST API（实测端口不开放，返回 HTML 兜底页）。
 
 ---
 

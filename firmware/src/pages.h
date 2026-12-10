@@ -597,6 +597,11 @@ const char DEV_HTML[] PROGMEM = R"HTML(
       <div class="v" id="mqtt">-</div>
       <div class="bar" id="mqttBar"><i></i></div>
     </div>
+    <div class="cell">
+      <div class="k">远程通道 (ntfy)</div>
+      <div class="v" id="ntfy">-</div>
+      <div class="bar" id="ntfyBar"><i></i></div>
+    </div>
   </div>
 
   <h2>本轮唤醒任务</h2>
@@ -750,6 +755,21 @@ const char DEV_HTML[] PROGMEM = R"HTML(
     $('mqttBar').firstElementChild.style.transform =
       'scaleX(' + (mq.on ? 1 : 0) + ')';
     $('mqtt').title = '主题: ' + (mq.topic || '') + '\n最近消息: ' + (mq.last || '(无)');
+
+    // ntfy 通道（给 iOS 快捷指令用，HTTP 轮询）
+    var nf = j.ntfy || {};
+    if (nf.on){
+      $('ntfy').textContent = 'ONLINE · ' + (nf.wakes || 0) + ' wake';
+      $('ntfy').className = 'v ok';
+    } else {
+      $('ntfy').textContent = (nf.fail || 0) > 0 ? ('ERR ' + (nf.err || '')) : 'OFFLINE';
+      $('ntfy').className = 'v ' + ((nf.fail || 0) > 0 ? 'warn' : 'dim');
+    }
+    $('ntfyBar').className = 'bar ' + (nf.on ? 'ok' : '');
+    $('ntfyBar').firstElementChild.style.transform =
+      'scaleX(' + (nf.on ? 1 : 0) + ')';
+    $('ntfy').title = '话题: ' + (nf.topic || '') +
+                      '\n成功 ' + (nf.ok || 0) + ' 次 / 失败 ' + (nf.fail || 0) + ' 次';
 
     // 本轮任务
     var job = j.job || {};
