@@ -3,6 +3,8 @@
 这是给「刚 clone 下来、还没搞明白怎么用」的人看的最短路径。
 完整说明在 [README.md](README.md)。
 
+**核心卖点：烧录一次通用固件，之后所有配置都在手机网页上填，不用改代码。**
+
 ---
 
 ## 你需要准备什么
@@ -35,58 +37,7 @@ pip install platformio
 
 ---
 
-## 第二步：查你自己的参数（约 2 分钟）
-
-打开 PowerShell，在目标电脑上跑：
-
-```powershell
-# 1. 查网卡 MAC
-Get-NetAdapter | Select-Object Name, MacAddress, Status
-
-# 2. 查本机 IP
-Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.*' }
-```
-
-把结果记下来，比如：
-
-```
-Name       MacAddress          Status
-----       ----------          ------
-以太网      AA-BB-CC-DD-EE-02   Up
-WLAN       AA-BB-CC-DD-EE-01   Disconnected
-
-IPAddress      InterfaceAlias
----------      --------------
-192.168.1.100 以太网
-```
-
----
-
-## 第三步：改配置（唯一必改的文件）
-
-打开 `firmware/include/config.h`，改这几行：
-
-```c
-#define WIFI_SSID   "你的WiFi名称"        // 必须是 2.4G 的
-#define WIFI_PASS   "你的WiFi密码"
-
-#define TARGET_MAC_WIFI     {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01}   // 你的 WiFi 网卡
-#define TARGET_MAC_ETH      {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02}   // 你的有线网卡
-
-#define TARGET_IP           "192.168.1.100"   // 你的电脑 IP
-#define TARGET_IP_ALT       ""                 // 只有一块网卡就留空
-```
-
-**MAC 地址怎么写**：Windows 显示 `AA-BB-CC-DD-EE-02`（横杠），
-代码里要写成 `{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02}`（逗号 + `0x` 前缀）。
-
-> **只有一块网卡？** 把 `TARGET_MAC_WIFI` 和 `TARGET_MAC_ETH` 填成同一个值就行。
-
-**远程唤醒是可选功能**，不填也能用（只在家用）。想用再往后看。
-
----
-
-## 第四步：烧录（约 1 分钟）
+## 第二步：烧录（不用改任何代码）
 
 ```powershell
 .\windows\flash.ps1 -Port COM3
@@ -95,20 +46,93 @@ IPAddress      InterfaceAlias
 > **COM 口号怎么找**：设备管理器 → 端口(COM 和 LPT) → 找 `USB-SERIAL CH340` 那个。
 > 没装驱动的话会显示黄色感叹号，装一下 CH340 驱动。
 
-烧完后接串口看日志（115200 波特率），会打印：
+或用 PlatformIO 命令行：
+
+```bash
+cd firmware
+pio run -e esp32dev-wol -t upload --upload-port COM3
+```
+
+**烧的就是仓库里这份通用固件。** 里面没有任何个人配置，所有参数后面在网页上填。
+
+---
+
+## 第三步：手机配网（第一次用）
+
+烧完 ESP32 会自动开一个热点 —— 因为出厂配置是空的。
+
+**手机操作：**
+
+1. 打开 WiFi 设置，找到并连接：
+
+   ```
+   热点名：ESP32-Wake-Setup
+   密码：  12345678
+   ```
+
+   > 手机会提示「无互联网连接」，选**保持连接**（Android）或**继续使用**（iOS）
+
+2. 浏览器打开：
+
+   **http://192.168.4.1/config**
+
+3. 填这几项：
+
+   | 字段 | 填什么 |
+   |---|---|
+   | WiFi 名称 | 你家 2.4G 的 SSID（**不要填 5G**） |
+   | WiFi 密码 | 对应密码 |
+   | WiFi 网卡 MAC | 目标电脑的网卡 MAC（下面教怎么查） |
+   | 有线网卡 MAC | 有就填，没有留空 |
+   | 目标 IP | 目标电脑的局域网 IP |
+
+4. 点「**保存并重启**」
+
+5. ESP32 重启后会连上你家 WiFi，配网结束。
+
+**怎么查 MAC 和 IP**（在目标电脑上跑）：
+
+```powershell
+Get-NetAdapter | Select-Object Name, MacAddress, Status
+Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.*' }
+```
+
+输出类似：
 
 ```
-[wifi] OK  ip=192.168.1.50  rssi=-58  ch=10
-=================================================
-  浏览器打开:  http://192.168.1.50/
-=================================================
+Name      MacAddress          Status
+----      ----------          ------
+以太网     AA-BB-CC-DD-EE-02   Up
+WLAN      AA-BB-CC-DD-EE-01   Disconnected
+
+IPAddress       InterfaceAlias
+---------       --------------
+192.168.1.100   以太网
 ```
+
+填到网页里时，MAC 可以写 `AA:BB:CC:DD:EE:01` 或 `AA-BB-CC-DD-EE-01`，两种都认。
+
+> **只有一块网卡？** 只填 WiFi 网卡 MAC 就行，有线留空。
+
+---
+
+## 第四步：找到 ESP32 的新 IP
+
+配完网后它连到你家 WiFi，IP 由路由器分配。三种查法：
+
+| 方法 | 怎么做 |
+|---|---|
+| **路由器后台**（最快） | 登录路由器管理页，看设备列表，找名字带 ESP32 的 |
+| **串口日志** | 接 USB 打开串口助手（115200），会打印 `[wifi] OK ip=192.168.x.x` |
+| **直接试** | 有些路由器支持 `http://esp32-wake-setup/`（mDNS） |
+
+> **强烈建议**在路由器里给它绑定**静态 IP**，否则重启后 IP 会变，你就找不到它了。
 
 ---
 
 ## 第五步：开启电脑的唤醒功能
 
-在目标电脑上跑（**右键 → 以管理员身份运行**）：
+在**目标电脑**上跑（右键 → 以管理员身份运行）：
 
 ```powershell
 .\windows\0-set-wake-config.bat
@@ -130,7 +154,7 @@ wake_armed:
 ## 第六步：测试
 
 1. 手机连同一个 WiFi
-2. 浏览器打开 `http://192.168.1.50/`
+2. 浏览器打开 `http://<ESP32的IP>/`
 3. 点那个大圆按钮
 
 **电脑应该就醒了。** 页面上的月亮会变成太阳。
@@ -144,14 +168,14 @@ wake_armed:
 ### 1. ESP32 活着吗
 
 ```powershell
-curl http://192.168.1.50/stats
+curl http://<ESP32的IP>/stats
 ```
 
 能返回 JSON 就正常。
 
 ### 2. 包发出去了吗
 
-打开 `http://192.168.1.50/dev`，看「本轮唤醒任务」：
+打开 `http://<ESP32的IP>/dev`，看「本轮唤醒任务」：
 
 - `52 / 52` 且 `失败 0` → 包发成功了，问题在电脑侧
 - 有失败 → 网络问题
@@ -165,13 +189,13 @@ curl http://192.168.1.50/stats
 - `Wake on LAN`
 - `Power On By PCI-E`
 
-### 4. 确认网卡真的在唤醒列表里
+### 4. 配置对吗
 
-```powershell
-powercfg /devicequery wake_armed
-```
+打开 `http://<ESP32的IP>/config` 检查：
 
-应该能看到你的网卡名字。
+- MAC 地址填对了吗（和 `Get-NetAdapter` 的输出对比）
+- IP 填对了吗
+- WiFi 是 2.4G 的吗
 
 ### 5. 看是不是真的被 ESP32 唤醒的
 
@@ -184,20 +208,32 @@ powercfg /lastwake
 > ⚠️ 如果显示 `类型: 唤醒计时器`，那是别的定时任务叫醒的，不是 ESP32。
 > 如果显示 `USB xHCI 控制器`，那是 Windows 的记账问题（详见 README）。
 
+### 6. 想重新配网
+
+两种办法：
+
+- **网页**：打开 `/config` → 点「恢复出厂设置」
+- **串口**：接 USB，发 `reset` 命令
+
+然后重新连 `ESP32-Wake-Setup` 热点。
+
 ---
 
 ## 接下来
 
 **想让电脑一直能被远程唤醒？**
 
-把 ESP32 从电脑 USB 拔下来，插到手机充电器上。否则电脑关机时 ESP32 也没电了。
+把 ESP32 从电脑 USB 拔下来，插到手机充电器上。
+否则电脑关机时 ESP32 也没电了，远程唤醒就失效。
 
 **想在外面也能唤醒？**
 
-看 [README 的「远程唤醒详解」](README.md#远程唤醒详解)。两条路：
+打开 `/config`，填 MQTT 或 ntfy 那两组：
 
-- 安卓：装个 MQTT 客户端，1 秒内
-- iOS：用系统自带的快捷指令 + ntfy，2-4 秒，不用装 App
+- **安卓**：装个 MQTT 客户端，1 秒内（需要填 MQTT 那组）
+- **iOS**：用系统自带的快捷指令 + ntfy，2-4 秒，不用装 App
+
+详细步骤看 [README 的「远程唤醒详解」](README.md#远程唤醒详解)。
 
 **想定时睡眠？**
 
@@ -211,11 +247,13 @@ powercfg /lastwake
 
 ## 常见困惑
 
-**Q: 为什么不用 `prebuilt` 里的固件？**
-A: 因为固件里写死了 WiFi 密码、MAC、IP，每个人的都不一样。必须自己编译。
+**Q: 配置存哪？刷固件会丢吗？**
+A: 存在芯片 Flash 的 NVS 分区。**掉电不丢，重刷固件也不丢**。
+只有点「恢复出厂设置」或烧录时选了「擦除整个 flash」才会清空。
 
 **Q: ESP32 的 IP 会变吗？**
-A: 会（DHCP）。建议在路由器里给它绑定静态 IP，否则重启后找不到。
+A: 会（DHCP）。建议在路由器里绑定静态 IP，否则重启后找不到。
+如果 IP 变了又没绑定，接串口看日志能查到新 IP。
 
 **Q: 一定要用 Windows 电脑吗？**
 A: 目标机只要求支持 WoL/WoWLAN。但仓库里的辅助脚本是 Windows 的，
@@ -223,6 +261,10 @@ Linux/macOS 需要自己改。ESP32 固件本身跨平台。
 
 **Q: 电脑睡眠时 ESP32 还能工作吗？**
 A: 能，只要它有自己的电源（插充电器，不是插电脑 USB）。
+
+**Q: 忘记 IP 了怎么办？**
+A: 接 USB 看串口日志（115200），或者路由器后台找。
+实在找不到就断电重连，开机日志会打印 IP。
 
 **Q: 唤醒不了但我确信配置没错？**
 A: 跑 `.\windows\verify-wake.ps1`，它会抓包验证魔术包是否真的发出去了，

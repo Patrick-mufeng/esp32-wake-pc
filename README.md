@@ -30,6 +30,7 @@
 - [硬件要求](#硬件要求)
 - [快速开始](#快速开始)
 - [三种用法](#三种用法)
+- [网页配置](#网页配置不用改代码)
 - [两套界面](#两套界面)
 - [远程唤醒详解](#远程唤醒详解)
 - [工作原理](#工作原理)
@@ -48,6 +49,8 @@
 
 | | |
 |---|---|
+| ⚙️ **网页配置** | 烧同一份通用固件，WiFi/MAC/IP/远程通道全在网页上填，不用改代码 |
+| 📶 **开箱即用** | 第一次上电自动开热点配网，手机连上就能配 |
 | 🌐 **网页控制台** | 手机打开就用，可「添加到主屏幕」变成 App 图标 |
 | 📡 **远程唤醒** | 人在外面也能叫醒：MQTT 推送（1 秒内）或 ntfy（2-4 秒） |
 | 🎨 **两套界面** | 简单视图（太阳/月亮隐喻，一眼看懂）/ 开发者视图（完整技术细节） |
@@ -56,6 +59,7 @@
 | 📝 **设备端日志** | 每次触发的来源、耗时、失败数都记录，出问题能查 |
 | 📶 **双网卡同时打** | WiFi 魔术包 + 有线魔术包，谁醒算谁的 |
 | ⚡ **不阻塞** | 发包期间网页照常响应，不会卡死 |
+| 💾 **配置不丢** | 存 NVS，掉电不丢、重刷固件也不丢 |
 
 ---
 
@@ -92,36 +96,7 @@ ESP32-WROOM-32 **没有 USB OTG**，无法模拟 USB 键鼠来唤醒电脑
 
 ## 快速开始
 
-### 1. 配置
-
-编辑 [`firmware/include/config.h`](firmware/include/config.h)，**必改**的几项：
-
-```c
-// WiFi（必须填 2.4G 那个 SSID）
-#define WIFI_SSID   "YOUR_WIFI_SSID"
-#define WIFI_PASS   "YOUR_WIFI_PASSWORD"
-
-// 目标电脑的两块网卡 MAC（查法见文件内注释）
-#define TARGET_MAC_WIFI     {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01}
-#define TARGET_MAC_ETH      {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02}
-
-// 目标电脑 IP（用于单播和在线状态探测）
-#define TARGET_IP           "192.168.1.100"
-#define TARGET_IP_ALT       "192.168.1.101"
-```
-
-查网卡 MAC：
-
-```powershell
-Get-NetAdapter | Select-Object Name, MacAddress
-```
-
-> 只有一块网卡？把另一个 MAC 也填成同一个即可，不影响。
-
-**远程唤醒是可选功能**，想用再填 `MQTT_*` / `NTFY_*` 那几项，
-详见 [远程唤醒详解](#远程唤醒详解)。不填也不影响局域网使用。
-
-### 2. 烧录
+### 1. 烧录（不用改代码）
 
 ```bash
 cd firmware
@@ -134,19 +109,39 @@ pio run -e esp32dev-wol -t upload --upload-port COM3
 .\windows\flash.ps1 -Port COM3
 ```
 
-烧完后串口会打印访问地址：
+**烧的就是仓库里这份通用固件，不需要改任何配置。**
+
+### 2. 手机配网（第一次用）
+
+烧完 ESP32 会自己开一个热点 —— 因为出厂配置是空的：
 
 ```
-[wifi] OK  ip=192.168.1.50  rssi=-58  ch=10
-=================================================
-  浏览器打开:  http://192.168.1.50/
-=================================================
+热点名：ESP32-Wake-Setup
+密码：  12345678
 ```
 
-> ESP32 的 IP 是 DHCP 分配的，**建议在路由器里给它绑定静态 IP**。
-> 当前 IP 随时可查：`curl http://192.168.1.50/stats`
+1. 手机连上这个热点（会提示「无互联网连接」，选**保持连接**）
+2. 浏览器打开 **http://192.168.4.1/config**
+3. 填 WiFi 名称/密码、目标电脑的 MAC 和 IP
+4. 点「保存并重启」
+5. ESP32 重启后连上你家 WiFi，配网结束
 
-### 3. 开启电脑的唤醒功能
+> **找不到热点？** 说明芯片里还留着旧配置。打开 `http://<旧IP>/config`，
+> 点「恢复出厂设置」，或接串口发 `reset`。
+
+### 3. 找到 ESP32 的新 IP
+
+配完网后它连到你家 WiFi，IP 是路由器分配的。三种查法：
+
+```powershell
+# 方法 1：路由器后台看设备列表（最快）
+# 方法 2：串口日志，会打印 ip=192.168.x.x
+# 方法 3：如果记得住，直接试 http://esp32-wake-setup/（mDNS，部分路由器支持）
+```
+
+> **强烈建议在路由器里给它绑定静态 IP**，否则重启后 IP 会变。
+
+### 4. 开启电脑的唤醒功能
 
 Windows 上跑一次（需要管理员权限）：
 
@@ -178,6 +173,71 @@ Windows 上跑一次（需要管理员权限）：
 | **调试** | 串口输入 `wake`，或局域网发 UDP 到 9329 | 即时 |
 
 远程唤醒的详细配置见下一节。
+
+---
+
+## 网页配置（不用改代码）
+
+整个项目的配置都在网页上完成。三个页面各司其职：
+
+| 页面 | 地址 | 用途 |
+|---|---|---|
+| **配置** | `/config` | 所有参数：WiFi、目标 MAC/IP、远程通道、高级选项 |
+| **控制台** | `/` | 日常使用：点按钮唤醒，看状态 |
+| **开发者视图** | `/dev` | 排查：完整技术状态、发包阶段、事件日志 |
+
+### 配置页字段说明
+
+打开 `http://<ESP32的IP>/config`：
+
+| 分组 | 字段 | 必填 | 说明 |
+|---|---|---|---|
+| **WiFi** | SSID | ✅ | 2.4GHz，不要填 5G |
+| | 密码 | | 留空=开放网络 |
+| **目标电脑** | WiFi 网卡 MAC | ✅ | 格式 `AA:BB:CC:DD:EE:FF`，横杠也认 |
+| | 有线网卡 MAC | | 可选，两块都发谁醒算谁的 |
+| | 目标 IP | | 用于在线状态探测，不填也能唤醒 |
+| | 备用 IP | | 双网卡机器填第二个 |
+| **MQTT** | 启用 | | 推送最快，适合安卓/脚本 |
+| | Broker / 端口 | | 默认 `broker.emqx.io:1883` |
+| | 主题 / 校验串 | | 都要随机，两者共同构成访问控制 |
+| **ntfy** | 启用 | | 给 iOS 快捷指令用 |
+| | 服务器 / 话题 / 校验串 | | 默认 `ntfy.sh` |
+| **高级** | UDP 端口 | | 默认 9329 |
+| | 重复发包数 | | 默认 4，别超 16 |
+
+填完点「**保存并重启**」。
+
+### 配置存在哪
+
+```
+芯片 Flash 的 NVS 分区（namespace: wakecfg）
+```
+
+- **掉电不丢**
+- **重刷固件不丢**（除非选「擦除 flash」）
+- 想清空 → 点「恢复出厂设置」
+
+### 配网模式（第一次用）
+
+出厂配置是空的，所以烧录后 ESP32 会自己开热点：
+
+```
+热点：ESP32-Wake-Setup
+密码：12345678
+地址：http://192.168.4.1/config
+```
+
+连上填完配置，它会重启并连你的 WiFi。
+
+**这些情况也会进配网模式**：
+
+- WiFi 密码填错了连不上（25 秒超时后自动转 AP）
+- 路由器换了/关闭了
+- 手动点了「恢复出厂设置」
+
+> 热点密码在 `config.h` 的 `SETUP_AP_PASS` 里，改它需要重新编译。
+> 设成空字符串 `""` 就是开放热点。
 
 ---
 
@@ -245,26 +305,27 @@ Windows 上跑一次（需要管理员权限）：
 
 ### 配置
 
-```c
-// ---- MQTT 通道（推送，最快）----
-#define MQTT_ENABLED        1
-#define MQTT_HOST           "broker.emqx.io"
-#define MQTT_PORT           1883
-#define MQTT_TOPIC          "wake/CHANGE_ME_TO_RANDOM_STRING"   // 改！
-#define MQTT_TOKEN          "CHANGE_ME_TOO"                     // 改！
-#define MQTT_DEFAULT_LOOP   0
+**全部在网页上填，不用改代码。** 打开 `http://<ESP32的IP>/config`：
 
-// ---- ntfy 通道（HTTP 轮询，给 iOS 快捷指令）----
-#define NTFY_ENABLED        1
-#define NTFY_HOST           "ntfy.sh"
-#define NTFY_TOPIC          "CHANGE_ME_NTFY_TOPIC"              // 改！
-#define NTFY_TOKEN          "CHANGE_ME_NTFY_TOKEN"              // 改！
-#define NTFY_DEFAULT_LOOP   0
-```
+| 分组 | 字段 | 说明 |
+|---|---|---|
+| **WiFi** | SSID / 密码 | 必须是 2.4G |
+| **目标电脑** | WiFi 网卡 MAC | 必填，否则唤醒不生效 |
+| | 有线网卡 MAC | 可选，两块都发谁醒算谁的 |
+| | 目标 IP / 备用 IP | 用于在线状态探测，不填也能唤醒 |
+| **MQTT** | 启用开关 | 推送最快，适合安卓/脚本 |
+| | Broker / 端口 | 默认 `broker.emqx.io:1883` |
+| | 主题 / 校验串 | 都要随机，两者共同构成访问控制 |
+| **ntfy** | 启用开关 | 给 iOS 快捷指令用 |
+| | 服务器 / 话题 / 校验串 | 默认 `ntfy.sh` |
+| **高级** | UDP 端口 | 默认 9329 |
+| | 重复发包数 | 默认 4，别超过 16 |
 
-> 生成随机串：`openssl rand -hex 8`，或者随便敲一串 12 位以上。
-> **四个值（两个 topic + 两个 token）都要改**，它们共同构成访问控制。
-> 不想用某条通道就把对应的 `*_ENABLED` 设为 0。
+填完点「**保存并重启**」，配置写到芯片的 NVS，**掉电不丢，重刷固件也不丢**。
+
+> 想清空重来 → 点「恢复出厂设置」，会自动重启并重新进入配网模式。
+
+**生成随机串**：`openssl rand -hex 8`，或者随便敲一串 12 位以上。
 
 **校验规则（两条通道一致）**：消息内容里**包含** token 就触发，不是必须完全等于。
 
@@ -551,13 +612,31 @@ https://ntfy.sh/你的NTFY_TOPIC/publish?message=你的NTFY_TOKEN
 
 ## HTTP 接口
 
-| 路径 | 说明 |
-|---|---|
-| `GET /` | 简单视图 |
-| `GET /dev` | 开发者视图 |
-| `POST /wake` | 触发一轮。可选 `?delay=N`（N 秒后开始）、`?for=N`（持续 N 秒循环发） |
-| `GET /stats` | JSON：发包进度、上次结果、在线状态、远程通道状态、最近 24 条日志 |
-| `GET /log` | 纯文本事件日志 |
+| 路径 | 方法 | 说明 |
+|---|---|---|
+| `/` | GET | 简单视图 |
+| `/dev` | GET | 开发者视图 |
+| `/config` | GET | **配置页面**（表单） |
+| `/config` | POST | **保存配置并重启** |
+| `/config?reset=1` | GET | **恢复出厂设置并重启** |
+| `/wake` | POST | 触发一轮。可选 `?delay=N`（N 秒后开始）、`?for=N`（持续 N 秒循环发） |
+| `/stats` | GET | JSON：发包进度、上次结果、在线状态、远程通道状态、最近 24 条日志 |
+| `/log` | GET | 纯文本事件日志 |
+| `/reboot` | GET | 重启（配置保存后自动调用，一般不用手动） |
+
+**用命令行改配置**（适合脚本批量部署）：
+
+```bash
+curl -X POST http://192.168.1.50/config \
+  -d "ssid=你的WiFi&pass=密码" \
+  -d "macw=AA:BB:CC:DD:EE:FF&mace=" \
+  -d "tip=192.168.1.100&tipa=" \
+  -d "mqon=1&mqhost=broker.emqx.io&mqport=1883&mqtopic=wake/xxx&mqtoken=yyy" \
+  -d "nfon=0&nfhost=ntfy.sh&nftopic=&nftoken=" \
+  -d "udp=9329&rep=4"
+```
+
+保存成功会自动重启，无需额外操作。
 
 串口命令（115200）：
 
@@ -575,20 +654,34 @@ https://ntfy.sh/你的NTFY_TOPIC/publish?message=你的NTFY_TOKEN
 
 `windows/` 目录下都是 Windows 用的，其他系统可以参考逻辑自己改。
 
+**日常会用到的：**
+
 | 脚本 | 作用 |
 |---|---|
-| `0-set-wake-config.bat` | **一键配置两块网卡的唤醒开关**（管理员） |
-| `set-wake-config.ps1` | 上面那个的实际执行体，支持 `-Check` / `-Rollback` |
-| `verify-wake.ps1` | 完整验证：抓包 + 进度采样 + 汇总 |
-| `watch-magic.py` | 独立抓包，验证魔术包真的到了网络上 |
-| `test-wol.ps1` | 端到端测试：睡觉 → 发包 → 看 `powercfg /lastwake` |
+| `flash.ps1` | 一键烧录固件 |
+| `0-set-wake-config.bat` | **一键开启两块网卡的唤醒功能**（管理员，必跑一次） |
+| `set-wake-config.ps1` | 上面那个的执行体，支持 `-Check` / `-Rollback` |
+| `send-wake.ps1` | 从局域网另一台设备发 UDP 触发 ESP32 |
+| `send-mqtt-wake.ps1` | 从外面发 MQTT 消息触发（零依赖最小实现） |
+| `create-desktop-shortcut.ps1` | 在桌面建睡眠快捷方式 |
+
+**排查问题时才用的：**
+
+| 脚本 | 作用 |
+|---|---|
 | `check-wake-capability.ps1` | 体检：睡眠状态 / 唤醒列表 / 硬件能力位 |
 | `show-status.ps1` | 网卡状态速览 |
-| `send-wake.ps1` | 从别的机器发 UDP 触发 ESP32 |
-| `send-mqtt-wake.ps1` | **从外面发 MQTT 消息触发 ESP32**（零依赖最小实现） |
+| `verify-wake.ps1` | 完整验证：抓包 + 进度采样 + 汇总 |
+| `watch-magic.py` | 独立抓包，验证魔术包真的到了网络上 |
 | `capture-magic.ps1` | 本机抓包验证魔术包格式 |
-| `flash.ps1` | 一键烧录 |
-| `create-desktop-shortcut.ps1` | 在桌面建三个睡眠快捷方式 |
+
+**历史脚本 `windows/archive/`**（排查时用过，平常不需要）：
+
+| 脚本 | 作用 |
+|---|---|
+| `test-wol.ps1` | 端到端测试：睡觉 → 发包 → 看 `powercfg /lastwake` |
+| `enable-wowlan.ps1` | 单独启用 WiFi 唤醒（已被 `0-set-wake-config` 覆盖） |
+| `4-fix-display-wake.ps1` | 修复「风扇转但屏幕黑」（特定硬件问题） |
 
 ---
 
@@ -657,7 +750,7 @@ curl http://192.168.1.50/stats
 3. 跑 `.\windows\set-wake-config.ps1 -Check`，确认两块网卡都是 `Magic=1`
 4. 检查 BIOS：`Advanced` → `Power Management` → 开启 `Wake on WLAN` /
    `Wake on LAN` / `Power On By PCI-E` 中任一
-5. 用 `test-wol.ps1` 做干净测试，看 `powercfg /lastwake` 的唤醒源
+5. 用 `windowsrchive	est-wol.ps1` 做干净测试，看 `powercfg /lastwake` 的唤醒源
 
 ### 电脑刚睡下就被叫醒
 
@@ -698,11 +791,12 @@ $t = $boot.AddSeconds(123).AddMilliseconds(456)
 ```
 esp32-wake-pc/
 ├── firmware/                      ★ 主固件
-│   ├── include/config.h           ← 你唯一需要改的文件
+│   ├── include/config.h           出厂默认值（一般不改）
 │   ├── src/main.cpp               发包状态机、在线探测、事件日志、HTTP 路由
+│   ├── src/settings.h             运行时配置（NVS 存储 + 默认值加载）
 │   ├── src/mqtt_wake.h            远程通道一：MQTT 订阅（推送 + 双向心跳）
 │   ├── src/ntfy_wake.h            远程通道二：ntfy 轮询（给 iOS 快捷指令）
-│   ├── src/pages.h                两个网页（自包含，无 CDN）
+│   ├── src/pages.h                三个网页（控制台/开发者/配置，自包含无 CDN）
 │   └── platformio.ini
 ├── sleep-tool/                    睡眠工具（立即 / 定时，C# WinForms）
 ├── windows/                       Windows 辅助脚本

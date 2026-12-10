@@ -856,3 +856,275 @@ const char DEV_HTML[] PROGMEM = R"HTML(
 </body>
 </html>
 )HTML";
+
+// ============================================================ 配置页
+// 纯表单，不依赖 JS 框架。字段值用 @@XXX@@ 占位符，由 C++ 侧替换。
+const char CONFIG_HTML[] PROGMEM = R"HTML(
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0d1117">
+<title>ESP32 唤醒器 · 配置</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  :root{
+    --bg:#0d1117;--panel:#151b24;--panel2:#1b222d;--line:#252d3a;
+    --ink:#e6edf3;--dim:#8b94a5;--faint:#5a6473;
+    --acc:#4f8cff;--ok:#3fb950;--warn:#d29922;--bad:#f85149;
+    --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  }
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+       font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:640px;margin:0 auto;padding:20px 16px 60px}
+
+  header{display:flex;align-items:center;justify-content:space-between;
+         gap:12px;padding-bottom:14px;border-bottom:1px solid var(--line);
+         margin-bottom:22px;flex-wrap:wrap}
+  h1{margin:0;font-size:16px;font-weight:650;display:flex;align-items:center;gap:8px}
+  h1 em{font-style:normal;font-size:10px;font-weight:700;letter-spacing:.7px;
+        color:var(--acc);background:rgba(79,140,255,.13);padding:2px 6px;border-radius:4px}
+  nav{display:flex;gap:14px;font-size:12.5px}
+  nav a{color:var(--dim);text-decoration:none;padding:3px 0;border-bottom:1px solid transparent}
+  nav a:hover{color:var(--ink);border-bottom-color:var(--acc)}
+
+  .banner{background:rgba(79,140,255,.1);border:1px solid rgba(79,140,255,.3);
+          border-radius:9px;padding:12px 14px;margin-bottom:22px;font-size:12.5px;
+          color:#9db8e8;line-height:1.6}
+  .banner b{color:#cfe0ff}
+
+  fieldset{border:none;padding:0;margin:0 0 26px}
+  legend{font-size:11px;letter-spacing:1px;text-transform:uppercase;
+         color:var(--faint);font-weight:700;margin-bottom:12px;padding:0}
+
+  .field{margin-bottom:15px}
+  .field label{display:block;font-size:12px;color:var(--dim);
+               margin-bottom:5px;font-weight:600}
+  .field .hint{font-size:11px;color:var(--faint);margin-top:4px;line-height:1.5}
+  .field input[type=text],.field input[type=password],.field input[type=number]{
+    width:100%;background:var(--panel2);border:1px solid var(--line);
+    border-radius:7px;padding:9px 11px;color:var(--ink);font-size:13.5px;
+    font-family:var(--mono);transition:border-color .15s}
+  .field input:focus{outline:none;border-color:var(--acc);
+                     box-shadow:0 0 0 3px rgba(79,140,255,.13)}
+  .field input::placeholder{color:#4a5361}
+
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:520px){.row{grid-template-columns:1fr}}
+
+  .switch{display:flex;align-items:center;gap:10px;margin-bottom:15px}
+  .switch input{width:auto;margin:0}
+  .switch label{margin:0;font-size:13px;color:var(--ink);cursor:pointer}
+
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+  button{border:none;border-radius:8px;padding:11px 22px;font-size:14px;
+         font-weight:600;cursor:pointer;font-family:inherit;transition:.15s}
+  .primary{background:linear-gradient(160deg,#5b8cff,#3d6ce0);color:#fff}
+  .primary:hover{filter:brightness(1.1)}
+  .danger{background:transparent;border:1px solid rgba(248,81,73,.4);
+          color:#f85149}
+  .danger:hover{background:rgba(248,81,73,.1)}
+
+  .msg{border-radius:8px;padding:11px 14px;margin-bottom:18px;font-size:13px;display:none}
+  .msg.err{display:block;background:rgba(248,81,73,.1);
+           border:1px solid rgba(248,81,73,.35);color:#ff9b95}
+  .msg.ok{display:block;background:rgba(63,185,80,.1);
+          border:1px solid rgba(63,185,80,.35);color:#7ee787}
+
+  .foot{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);
+        font-size:11.5px;color:var(--faint);display:flex;
+        justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .foot a{color:var(--dim);text-decoration:none}
+  .foot a:hover{color:var(--acc)}
+  code{font-family:var(--mono);background:var(--panel2);padding:1px 5px;
+       border-radius:3px;font-size:12px;color:#b8c8e0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>ESP32 唤醒器 <em>CONFIG</em></h1>
+    <nav>
+      <a href="/">← 控制台</a>
+      <a href="/dev">开发者视图</a>
+    </nav>
+  </header>
+
+  <div class="banner" id="banner">
+    改完点<b>保存并重启</b>。配置存在芯片的 NVS 里，掉电不丢。
+  </div>
+
+  <div class="msg" id="msg"></div>
+
+  <form method="POST" action="/config" id="f">
+
+    <fieldset>
+      <legend>WiFi</legend>
+      <div class="field">
+        <label for="ssid">WiFi 名称（SSID）</label>
+        <input type="text" id="ssid" name="ssid" value="@@SSID@@"
+               placeholder="你的 2.4G WiFi 名称" maxlength="32" required>
+        <div class="hint">ESP32 只支持 2.4GHz，不要填 5G 那个</div>
+      </div>
+      <div class="field">
+        <label for="pass">WiFi 密码</label>
+        <input type="password" id="pass" name="pass" value="@@PASS@@"
+               placeholder="WiFi 密码" maxlength="64">
+        <div class="hint">留空表示开放网络（不推荐）</div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>目标电脑</legend>
+      <div class="field">
+        <label for="macw">WiFi 网卡 MAC</label>
+        <input type="text" id="macw" name="macw" value="@@MACW@@"
+               placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
+        <div class="hint">Windows 查法：Get-NetAdapter | Select Name,MacAddress</div>
+      </div>
+      <div class="field">
+        <label for="mace">有线网卡 MAC（可选）</label>
+        <input type="text" id="mace" name="mace" value="@@MACE@@"
+               placeholder="AA:BB:CC:DD:EE:FF" maxlength="17">
+        <div class="hint">两块网卡都会发魔术包，谁醒算谁的。没有就留空</div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="tip">目标 IP</label>
+          <input type="text" id="tip" name="tip" value="@@TIP@@"
+                 placeholder="192.168.1.100" maxlength="15">
+        </div>
+        <div class="field">
+          <label for="tipa">备用 IP（可选）</label>
+          <input type="text" id="tipa" name="tipa" value="@@TIPA@@"
+                 placeholder="192.168.1.101" maxlength="15">
+        </div>
+      </div>
+      <div class="hint">用于在线状态探测。不填也能唤醒，但页面看不出电脑在不在线</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>远程通道 · MQTT（推送，最快）</legend>
+      <div class="switch">
+        <input type="checkbox" id="mqon" name="mqon" value="1" @@MQON@@>
+        <label for="mqon">启用 MQTT</label>
+      </div>
+      <div class="field">
+        <label for="mqhost">Broker 地址</label>
+        <input type="text" id="mqhost" name="mqhost" value="@@MQHOST@@"
+               placeholder="broker.emqx.io" maxlength="63">
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="mqport">端口</label>
+          <input type="number" id="mqport" name="mqport" value="@@MQPORT@@"
+                 min="1" max="65535">
+        </div>
+        <div class="field">
+          <label for="mqtopic">主题</label>
+          <input type="text" id="mqtopic" name="mqtopic" value="@@MQTOPIC@@"
+                 placeholder="wake/你的随机串" maxlength="95">
+        </div>
+      </div>
+      <div class="field">
+        <label for="mqtoken">校验串（token）</label>
+        <input type="text" id="mqtoken" name="mqtoken" value="@@MQTOKEN@@"
+               placeholder="消息内容必须包含它" maxlength="63">
+        <div class="hint">主题和 token 都要随机，两者共同构成访问控制</div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>远程通道 · ntfy（给 iOS 快捷指令）</legend>
+      <div class="switch">
+        <input type="checkbox" id="nfon" name="nfon" value="1" @@NFON@@>
+        <label for="nfon">启用 ntfy</label>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="nfhost">服务器</label>
+          <input type="text" id="nfhost" name="nfhost" value="@@NFHOST@@"
+                 placeholder="ntfy.sh" maxlength="63">
+        </div>
+        <div class="field">
+          <label for="nftopic">话题</label>
+          <input type="text" id="nftopic" name="nftopic" value="@@NFTOPIC@@"
+                 placeholder="你的随机话题" maxlength="95">
+        </div>
+      </div>
+      <div class="field">
+        <label for="nftoken">校验串（token）</label>
+        <input type="text" id="nftoken" name="nftoken" value="@@NFTOKEN@@"
+               placeholder="消息内容必须包含它" maxlength="63">
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>高级</legend>
+      <div class="row">
+        <div class="field">
+          <label for="udp">UDP 监听端口</label>
+          <input type="number" id="udp" name="udp" value="@@UDP@@"
+                 min="1" max="65535">
+        </div>
+        <div class="field">
+          <label for="rep">每目标重复发几包</label>
+          <input type="number" id="rep" name="rep" value="@@REP@@"
+                 min="1" max="16">
+        </div>
+      </div>
+      <div class="hint">发包数太少唤醒率低，太多拖慢响应。默认 4 就很好</div>
+    </fieldset>
+
+    <div class="actions">
+      <button type="submit" class="primary">保存并重启</button>
+      <button type="button" class="danger"
+              onclick="if(confirm('确定清除所有配置？重启后需要重新配网。'))location.href='/config?reset=1'">
+        恢复出厂设置
+      </button>
+    </div>
+  </form>
+
+  <div class="foot">
+    <span>配置存在 NVS，固件重刷也不会丢</span>
+    <a href="/">← 返回控制台</a>
+  </div>
+</div>
+
+<script>
+// 基本的前端校验，减少无效提交（后端还会再校验一次）
+document.getElementById('f').addEventListener('submit', function(e){
+  var msg = document.getElementById('msg');
+  function fail(t){ e.preventDefault(); msg.className='msg err'; msg.textContent=t; return false; }
+
+  var macRe = /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/;
+  var ipRe  = /^(\d{1,3}\.){3}\d{1,3}$/;
+
+  var macw = document.getElementById('macw').value.trim();
+  var mace = document.getElementById('mace').value.trim();
+  if (!document.getElementById('ssid').value.trim()) return fail('WiFi 名称不能为空');
+  if (macw && !macRe.test(macw)) return fail('WiFi 网卡 MAC 格式不对，应该是 AA:BB:CC:DD:EE:FF');
+  if (mace && !macRe.test(mace)) return fail('有线网卡 MAC 格式不对');
+
+  var tip = document.getElementById('tip').value.trim();
+  var tipa = document.getElementById('tipa').value.trim();
+  if (tip && !ipRe.test(tip)) return fail('目标 IP 格式不对');
+  if (tipa && !ipRe.test(tipa)) return fail('备用 IP 格式不对');
+
+  if (document.getElementById('mqon').checked) {
+    if (!document.getElementById('mqtopic').value.trim()) return fail('启用了 MQTT 但没填主题');
+    if (!document.getElementById('mqtoken').value.trim()) return fail('启用了 MQTT 但没填校验串');
+  }
+  if (document.getElementById('nfon').checked) {
+    if (!document.getElementById('nftopic').value.trim()) return fail('启用了 ntfy 但没填话题');
+    if (!document.getElementById('nftoken').value.trim()) return fail('启用了 ntfy 但没填校验串');
+  }
+});
+</script>
+</body>
+</html>
+)HTML";
+

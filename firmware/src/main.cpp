@@ -31,6 +31,7 @@ extern "C" {
 #include "lwip/netif.h"
 }
 #include "config.h"
+#include "settings.h"
 #include "pages.h"
 #include "mqtt_wake.h"
 #include "ntfy_wake.h"
@@ -167,14 +168,23 @@ uint8_t     g_pendingSrc   = SRC_WEB;
 uint16_t    g_pendingLoop  = 0;
 uint32_t    g_pendingDelay = 0;
 
-const uint8_t MAC_WIFI[6] = TARGET_MAC_WIFI;
-const uint8_t MAC_ETH[6]  = TARGET_MAC_ETH;
+// 目标网卡 MAC 从运行时配置解析（网页可改，存 NVS）
+// 解析失败时两个都填 0，发包会失败但不会崩 —— 页面会显示出来。
+uint8_t MAC_WIFI[6] = {0};
+uint8_t MAC_ETH[6]  = {0};
 const uint8_t *const ALL_MACS[2] = {MAC_WIFI, MAC_ETH};
 
 // 目标机当前命中的 IP（有线/无线，由 pollOnline 维护）。
 // 单播阶段要用它：离线那个 IP 发出去必然失败，没必要污染失败计数。
 // 定义提前到这里，因为 buildJob 在 pollOnline 之前就要用它。
 const char *g_onlineIp = "";
+
+// 重新从 settings 加载 MAC（保存配置后调用）
+void reloadMacs() {
+    settings::Data &c = settings::get();
+    if (!settings::parseMac(c.macWifi, MAC_WIFI)) memset(MAC_WIFI, 0, 6);
+    if (!settings::parseMac(c.macEth,  MAC_ETH))  memset(MAC_ETH,  0, 6);
+}
 
 void armProbe();   // 定义在下面（探测目标机是否已醒）
 void pollOnline(bool force);   // 定义在下面（TCP 探测目标机在线状态）
@@ -226,7 +236,7 @@ void buildJob(uint8_t src) {
         const uint8_t phase = (m == 0) ? PH_WIFI_BC : PH_ETH_BC;
         for (uint8_t d = 0; d < 2; d++)
             for (uint8_t p = 0; p < 2; p++)
-                for (uint8_t r = 0; r < SEND_REPEAT; r++)
+                for (uint8_t r = 0; r < settings::get().sendRepeat; r++)
                     n = pushPkt(g_job.pkts, n, m, bcast[d], ports[p], phase);
     }
 
@@ -234,7 +244,7 @@ void buildJob(uint8_t src) {
     //    只给「当前在线」那个 IP 发单播：目标机有线和无线是两个 IP，
     //    离线那个 IP 的 ARP 解析不出来，发出去必然失败，只会把失败计数
     //    刷成红的，没有任何好处。广播已经覆盖了唤醒这件事。
-    const char *uniIp = (g_onlineIp && g_onlineIp[0]) ? g_onlineIp : TARGET_IP;
+    const char *uniIp = (g_onlineIp && g_onlineIp[0]) ? g_onlineIp : settings::get().targetIp;
     uint32_t uniU = 0;
     {
         IPAddress u;
@@ -243,7 +253,7 @@ void buildJob(uint8_t src) {
     if (uniU) {
         for (uint8_t m = 0; m < 2; m++)
             for (uint8_t p = 0; p < 2; p++)
-                for (uint8_t r = 0; r < SEND_REPEAT; r++)
+                for (uint8_t r = 0; r < settings::get().sendRepeat; r++)
                     n = pushPkt(g_job.pkts, n, m, uniU, ports[p], PH_UNICAST);
     }
 
@@ -433,9 +443,10 @@ bool arpHasIP(const char *ipStr) {
 
 // 当前该用哪个 IP：优先 ARP 命中的（说明那块网卡在用），否则主 IP
 const char *activeTargetIp() {
-    if (arpHasIP(TARGET_IP)) return TARGET_IP;
-    if (TARGET_IP_ALT[0] && arpHasIP(TARGET_IP_ALT)) return TARGET_IP_ALT;
-    return TARGET_IP;
+    settings::Data &c = settings::get();
+    if (c.targetIp[0] && arpHasIP(c.targetIp)) return c.targetIp;
+    if (c.targetIpAlt[0] && arpHasIP(c.targetIpAlt)) return c.targetIpAlt;
+    return c.targetIp;
 }
 
 void setOnline(bool up, uint16_t port) {
@@ -550,6 +561,215 @@ void handleDev() {
     gServer.send_P(200, "text/html; charset=utf-8", DEV_HTML);
 }
 
+// ============================================================ 配置页
+// 把 CONFIG_HTML 里的 @@XXX@@ 占位符替换成当前值。
+// 注意要做 HTML 转义 —— WiFi 密码里可能有 & < > 这些字符，
+// 不转义会把页面结构搞坏。
+
+void htmlEscape(String &out, const char *s) {
+    for (const char *p = s; p && *p; p++) {
+        switch (*p) {
+            case '&':  out += "&amp;";  break;
+            case '<':  out += "&lt;";   break;
+            case '>':  out += "&gt;";   break;
+            case '"':  out += "&quot;"; break;
+            case '\'': out += "&#39;";  break;
+            default:   out += *p;       break;
+        }
+    }
+}
+
+void replaceAll(String &s, const char *token, const char *value) {
+    int idx = 0;
+    const size_t tl = strlen(token);
+    while ((idx = s.indexOf(token, idx)) >= 0) {
+        s = s.substring(0, idx) + String(value) + s.substring(idx + tl);
+        idx += strlen(value);
+    }
+}
+
+void handleConfig() {
+    if (gServer.hasArg("reset")) {
+        settings::reset();
+        logEvent("config reset to defaults");
+        gServer.send(200, "text/html; charset=utf-8",
+            "<meta charset='utf-8'><body style='background:#0d1117;color:#e6edf3;"
+            "font-family:sans-serif;padding:40px;text-align:center'>"
+            "<h3>已恢复出厂设置</h3><p>正在重启，随后会进入配网模式。</p>"
+            "<p style='color:#8b94a5;font-size:13px'>"
+            "重新连 ESP32-Wake-Setup 热点（密码 12345678）即可重新配置。</p>"
+            "</body>");
+        // 同 handleConfigSave：不依赖浏览器 JS，服务端直接重启
+        delay(600);
+        ESP.restart();
+        return;
+    }
+
+    settings::Data &c = settings::get();
+
+    String page(CONFIG_HTML);
+
+    // 逐字段替换。值先转义再塞进去。
+    String v;
+    v = ""; htmlEscape(v, c.wifiSsid);     replaceAll(page, "@@SSID@@",   v.c_str());
+    v = ""; htmlEscape(v, c.wifiPass);     replaceAll(page, "@@PASS@@",   v.c_str());
+    v = ""; htmlEscape(v, c.macWifi);      replaceAll(page, "@@MACW@@",   v.c_str());
+    v = ""; htmlEscape(v, c.macEth);       replaceAll(page, "@@MACE@@",   v.c_str());
+    v = ""; htmlEscape(v, c.targetIp);     replaceAll(page, "@@TIP@@",    v.c_str());
+    v = ""; htmlEscape(v, c.targetIpAlt);  replaceAll(page, "@@TIPA@@",   v.c_str());
+
+    replaceAll(page, "@@MQON@@",   c.mqttEnabled ? "checked" : "");
+    v = ""; htmlEscape(v, c.mqttHost);     replaceAll(page, "@@MQHOST@@", v.c_str());
+    replaceAll(page, "@@MQPORT@@", String(c.mqttPort).c_str());
+    v = ""; htmlEscape(v, c.mqttTopic);    replaceAll(page, "@@MQTOPIC@@", v.c_str());
+    v = ""; htmlEscape(v, c.mqttToken);    replaceAll(page, "@@MQTOKEN@@", v.c_str());
+
+    replaceAll(page, "@@NFON@@",   c.ntfyEnabled ? "checked" : "");
+    v = ""; htmlEscape(v, c.ntfyHost);     replaceAll(page, "@@NFHOST@@", v.c_str());
+    v = ""; htmlEscape(v, c.ntfyTopic);    replaceAll(page, "@@NFTOPIC@@", v.c_str());
+    v = ""; htmlEscape(v, c.ntfyToken);    replaceAll(page, "@@NFTOKEN@@", v.c_str());
+
+    replaceAll(page, "@@UDP@@", String(c.udpPort).c_str());
+    replaceAll(page, "@@REP@@", String(c.sendRepeat).c_str());
+
+    gServer.send(200, "text/html; charset=utf-8", page);
+}
+
+void handleConfigSave() {
+    settings::Data &c = settings::get();
+    String err;
+
+    // ---- WiFi ----
+    String ssid = gServer.arg("ssid");  ssid.trim();
+    String pass = gServer.arg("pass");
+    if (ssid.length() == 0) err = "WiFi 名称不能为空";
+    if (ssid.length() > 32) err = "WiFi 名称太长（最多 32 字节）";
+    if (pass.length() > 64) err = "WiFi 密码太长（最多 64 字节）";
+
+    // ---- MAC ----
+    String macw = gServer.arg("macw"); macw.trim();
+    String mace = gServer.arg("mace"); mace.trim();
+    String nmacw, nmace;
+    if (err.length() == 0 && macw.length() > 0) {
+        char b[18];
+        if (settings::normalizeMac(macw.c_str(), b, sizeof(b))) nmacw = b;
+        else err = "WiFi 网卡 MAC 格式不对";
+    }
+    if (err.length() == 0 && mace.length() > 0) {
+        char b[18];
+        if (settings::normalizeMac(mace.c_str(), b, sizeof(b))) nmace = b;
+        else err = "有线网卡 MAC 格式不对";
+    }
+
+    // ---- IP ----
+    String tip = gServer.arg("tip"); tip.trim();
+    String tipa = gServer.arg("tipa"); tipa.trim();
+    IPAddress tmp;
+    if (err.length() == 0 && tip.length() > 0 && !tmp.fromString(tip))
+        err = "目标 IP 格式不对";
+    if (err.length() == 0 && tipa.length() > 0 && !tmp.fromString(tipa))
+        err = "备用 IP 格式不对";
+
+    // ---- 远程通道 ----
+    bool mqon = gServer.hasArg("mqon");
+    String mqhost = gServer.arg("mqhost"); mqhost.trim();
+    long mqport = gServer.arg("mqport").toInt();
+    String mqtopic = gServer.arg("mqtopic"); mqtopic.trim();
+    String mqtoken = gServer.arg("mqtoken"); mqtoken.trim();
+    if (err.length() == 0 && mqon) {
+        if (mqhost.length() == 0) err = "启用了 MQTT 但没填 Broker 地址";
+        if (mqtopic.length() == 0) err = "启用了 MQTT 但没填主题";
+        if (mqtoken.length() == 0) err = "启用了 MQTT 但没填校验串";
+    }
+    if (mqport <= 0 || mqport > 65535) mqport = 1883;
+
+    bool nfon = gServer.hasArg("nfon");
+    String nfhost = gServer.arg("nfhost"); nfhost.trim();
+    String nftopic = gServer.arg("nftopic"); nftopic.trim();
+    String nftoken = gServer.arg("nftoken"); nftoken.trim();
+    if (err.length() == 0 && nfon) {
+        if (nfhost.length() == 0) err = "启用了 ntfy 但没填服务器";
+        if (nftopic.length() == 0) err = "启用了 ntfy 但没填话题";
+        if (nftoken.length() == 0) err = "启用了 ntfy 但没填校验串";
+    }
+
+    long udp = gServer.arg("udp").toInt();
+    long rep = gServer.arg("rep").toInt();
+    if (udp <= 0 || udp > 65535) udp = 9329;
+    if (rep <= 0 || rep > 16)    rep = 4;
+
+    // ---- 有错就返回错误页 ----
+    if (err.length() > 0) {
+        String h = "<!DOCTYPE html><meta charset='utf-8'>"
+                   "<body style='background:#0d1117;color:#e6edf3;"
+                   "font-family:system-ui,sans-serif;padding:40px;"
+                   "max-width:520px;margin:0 auto'>"
+                   "<h3 style='color:#f85149'>保存失败</h3><p>";
+        htmlEscape(h, err.c_str());
+        h += "</p><p><a href='/config' style='color:#4f8cff'>返回修改</a></p></body>";
+        gServer.send(400, "text/html; charset=utf-8", h);
+        return;
+    }
+
+    // ---- 写入 settings（先改内存，再落盘）----
+    snprintf(c.wifiSsid, sizeof(c.wifiSsid), "%s", ssid.c_str());
+    snprintf(c.wifiPass, sizeof(c.wifiPass), "%s", pass.c_str());
+    snprintf(c.macWifi,  sizeof(c.macWifi),  "%s", nmacw.c_str());
+    snprintf(c.macEth,   sizeof(c.macEth),   "%s", nmace.c_str());
+    snprintf(c.targetIp,    sizeof(c.targetIp),    "%s", tip.c_str());
+    snprintf(c.targetIpAlt, sizeof(c.targetIpAlt), "%s", tipa.c_str());
+
+    c.mqttEnabled = mqon;
+    snprintf(c.mqttHost,  sizeof(c.mqttHost),  "%s", mqhost.c_str());
+    c.mqttPort = (uint16_t)mqport;
+    snprintf(c.mqttTopic, sizeof(c.mqttTopic), "%s", mqtopic.c_str());
+    snprintf(c.mqttToken, sizeof(c.mqttToken), "%s", mqtoken.c_str());
+
+    c.ntfyEnabled = nfon;
+    snprintf(c.ntfyHost,  sizeof(c.ntfyHost),  "%s", nfhost.c_str());
+    snprintf(c.ntfyTopic, sizeof(c.ntfyTopic), "%s", nftopic.c_str());
+    snprintf(c.ntfyToken, sizeof(c.ntfyToken), "%s", nftoken.c_str());
+
+    c.udpPort    = (uint16_t)udp;
+    c.sendRepeat = (uint8_t)rep;
+
+    bool ok = settings::save();
+    logEvent("config saved %s", ok ? "ok" : "FAILED");
+
+    String h = "<!DOCTYPE html><meta charset='utf-8'>"
+               "<body style='background:#0d1117;color:#e6edf3;"
+               "font-family:system-ui,sans-serif;padding:40px;"
+               "max-width:520px;margin:0 auto;text-align:center'>";
+    if (ok) {
+        h += "<h3 style='color:#3fb950'>保存成功，正在重启…</h3>"
+             "<p>ESP32 会重新连接 WiFi，页面将自动跳转。</p>"
+             "<p style='color:#8b94a5;font-size:13px'>"
+             "如果换了 WiFi，IP 可能变化，需要在路由器里查一下。</p>"
+             "<p style='color:#8b94a5;font-size:13px'>"
+             "30 秒后如果打不开，重新连 ESP32-Wake-Setup 热点检查配置。</p>";
+    } else {
+        h += "<h3 style='color:#f85149'>写入失败</h3>"
+             "<p>NVS 写入出错，可能是 flash 空间不足。</p>";
+    }
+    h += "</body>";
+    gServer.send(200, "text/html; charset=utf-8", h);
+
+    // 关键：不能依赖浏览器执行 JS 跳转 /reboot ——
+    // 用 curl / 脚本提交时不会执行 JS，配置就永远不生效。
+    // 这里直接在服务端重启（先把响应发出去，再等一会儿）。
+    if (ok) {
+        delay(600);
+        ESP.restart();
+    }
+}
+
+// 重启（配置保存后用）
+void handleReboot() {
+    gServer.send(200, "text/plain; charset=utf-8", "rebooting...");
+    delay(300);
+    ESP.restart();
+}
+
 void handleWake() {
     // 立即返回，真正的发包在 loop 里分步做（不阻塞 HTTP）
     //   ?for=N   持续发 N 秒（每轮之间约间隔 1 秒）
@@ -579,7 +799,8 @@ void handleWake() {
     // 预估包数：两块网卡 × 两种广播 × 两端口 × SEND_REPEAT
     //           + 两块网卡 × 两端口 × SEND_REPEAT（单播，只打在线那个 IP）
     //           + 4 个探测
-    const int total = 2 * 2 * 2 * SEND_REPEAT + 2 * 2 * SEND_REPEAT + 4;
+    const int rep = settings::get().sendRepeat;
+    const int total = 2 * 2 * 2 * rep + 2 * 2 * rep + 4;
 
     String json = "{\"ok\":true,\"total\":" + String(total);
     if (loopSec > 0)  json += ",\"loop\":"  + String(loopSec);
@@ -606,7 +827,7 @@ void handleStats() {
     json += "\"uptime\":" + String(millis()) + ",";
     json += "\"rssi\":"   + String(WiFi.RSSI()) + ",";
     json += "\"ip\":\""   + WiFi.localIP().toString() + "\",";
-    json += "\"target\":\"" + String(TARGET_IP) + "\",";
+    json += "\"target\":\"" + String(settings::get().targetIp) + "\",";
     json += "\"bootkey\":" + String(g_bootKeyWorks ? "true" : "false") + ",";
 
     // 当前任务
@@ -682,7 +903,6 @@ void handleStats() {
     json += "\"port\":" + String(g_onHitPort);
     json += "},";
 
-#if MQTT_ENABLED
     // 远程唤醒通道状态。页面/dev 会显示，方便判断「从外面能不能叫醒」
     json += "\"mqtt\":{";
     json += "\"on\":"      + String(mqttwake::connected() ? "true" : "false") + ",";
@@ -691,16 +911,12 @@ void handleStats() {
     json += "\"drops\":"   + String(mqttwake::dropCount()) + ",";
     // 注意：jsonEsc 自己会加上首尾引号，这里不要再手动加
     json += "\"topic\":";
-    jsonEsc(json, MQTT_TOPIC);
+    jsonEsc(json, settings::get().mqttTopic);
     json += ",";
     json += "\"last\":";
     jsonEsc(json, mqttwake::lastMsg());
     json += "},";
-#else
-    json += "\"mqtt\":{\"on\":false,\"msgs\":0,\"conns\":0,\"drops\":0,\"topic\":\"\",\"last\":\"\"},";
-#endif
 
-#if NTFY_ENABLED
     // ntfy 通道状态（给 iOS 快捷指令用）
     json += "\"ntfy\":{";
     json += "\"on\":"   + String(ntfywake::ok() ? "true" : "false") + ",";
@@ -708,14 +924,11 @@ void handleStats() {
     json += "\"fail\":" + String(ntfywake::failCount()) + ",";
     json += "\"wakes\":" + String(ntfywake::wakeCount()) + ",";
     json += "\"topic\":";
-    jsonEsc(json, NTFY_TOPIC);
+    jsonEsc(json, settings::get().ntfyTopic);
     json += ",";
     json += "\"err\":";
     jsonEsc(json, ntfywake::lastErr());
     json += "},";
-#else
-    json += "\"ntfy\":{\"on\":false,\"ok\":0,\"fail\":0,\"wakes\":0,\"topic\":\"\",\"err\":\"\"},";
-#endif
 
     // 事件日志（按时间顺序）
     json += "\"log\":[";
@@ -740,7 +953,7 @@ void handleLog() {
            String(MAC_WIFI[0], HEX) + ":" + String(MAC_WIFI[1], HEX) + ":" +
            String(MAC_WIFI[2], HEX) + ":" + String(MAC_WIFI[3], HEX) + ":" +
            String(MAC_WIFI[4], HEX) + ":" + String(MAC_WIFI[5], HEX) + "\n";
-    txt += String("target_ip=") + TARGET_IP + "\n";
+    txt += String("target_ip=") + settings::get().targetIp + "\n";
     txt += String("uptime_s=") + String(millis() / 1000) + "\n";
     txt += String("storms_done=") + String(g_wakeCount) + "\n";
     gServer.send(200, "text/plain; charset=utf-8", txt);
@@ -782,18 +995,19 @@ void pollSerial() {
                         Serial.printf("  %s\n", logAt(i));
                     }
                 } else if (s == "mqtt") {
-#if MQTT_ENABLED
-                    Serial.printf("[mqtt] host=%s:%u\n", MQTT_HOST, MQTT_PORT);
-                    Serial.printf("[mqtt] topic=%s\n", MQTT_TOPIC);
-                    Serial.printf("[mqtt] connected=%d msgs=%lu conns=%lu drops=%lu\n",
-                                  (int)mqttwake::connected(),
-                                  (unsigned long)mqttwake::msgCount(),
-                                  (unsigned long)mqttwake::connCount(),
-                                  (unsigned long)mqttwake::dropCount());
-                    Serial.printf("[mqtt] last=\"%s\"\n", mqttwake::lastMsg());
-#else
-                    Serial.println("[mqtt] disabled in config.h (MQTT_ENABLED 0)");
-#endif
+                    settings::Data &sc = settings::get();
+                    if (sc.mqttEnabled) {
+                        Serial.printf("[mqtt] host=%s:%u\n", sc.mqttHost, sc.mqttPort);
+                        Serial.printf("[mqtt] topic=%s\n", sc.mqttTopic);
+                        Serial.printf("[mqtt] connected=%d msgs=%lu conns=%lu drops=%lu\n",
+                                      (int)mqttwake::connected(),
+                                      (unsigned long)mqttwake::msgCount(),
+                                      (unsigned long)mqttwake::connCount(),
+                                      (unsigned long)mqttwake::dropCount());
+                        Serial.printf("[mqtt] last=\"%s\"\n", mqttwake::lastMsg());
+                    } else {
+                        Serial.println("[mqtt] disabled (enable it at /config)");
+                    }
                 } else if (s == "scan") {
                     int n = WiFi.scanNetworks();
                     for (int i = 0; i < n; i++) {
@@ -835,6 +1049,45 @@ static void onNtfyWake(uint16_t loopSec, const char *reason) {
     logEvent("ntfy wake (loop=%u)", loopSec);
 }
 
+// ============================================================ 配网模式
+// WiFi 没配 / 连不上时进这里：ESP32 自己开一个热点，
+// 手机连上去打开 192.168.4.1 就能填 WiFi。
+//
+// 为什么不让用户「先改 config.h 再烧录」：
+//   那样每个用户都得装 PlatformIO、会改代码。开箱即用的做法是
+//   烧同一份通用固件，第一次上电自己配。
+static void startSetupAP() {
+    WiFi.mode(WIFI_AP);
+    delay(100);
+
+    const char *apPass = SETUP_AP_PASS;
+    bool ok;
+    if (apPass && strlen(apPass) >= 8) {
+        ok = WiFi.softAP(SETUP_AP_SSID, apPass);
+    } else {
+        ok = WiFi.softAP(SETUP_AP_SSID);   // 开放热点
+    }
+
+    IPAddress ip = WiFi.softAPIP();
+    Serial.println();
+    Serial.println("=================================================");
+    Serial.println("  配网模式");
+    Serial.printf("  热点: %s\n", SETUP_AP_SSID);
+    if (apPass && strlen(apPass) >= 8) {
+        Serial.printf("  密码: %s\n", apPass);
+    } else {
+        Serial.println("  密码: (无，开放热点)");
+    }
+    Serial.printf("  打开: http://%s/\n", ip.toString().c_str());
+    Serial.println("=================================================");
+    Serial.println();
+
+    logEvent("setup AP started %s", ok ? "ok" : "FAIL");
+
+    gServer.begin();
+    digitalWrite(PIN_STATUS_LED, HIGH);   // 常亮表示配网模式
+}
+
 } // namespace
 
 // ============================================================ setup
@@ -855,12 +1108,32 @@ void setup() {
                   MAC_WIFI[0], MAC_WIFI[1], MAC_WIFI[2], MAC_WIFI[3], MAC_WIFI[4], MAC_WIFI[5]);
     Serial.printf("[cfg] Eth  MAC = %02X:%02X:%02X:%02X:%02X:%02X\n",
                   MAC_ETH[0], MAC_ETH[1], MAC_ETH[2], MAC_ETH[3], MAC_ETH[4], MAC_ETH[5]);
-    Serial.printf("[cfg] target IP = %s\n", TARGET_IP);
-    Serial.printf("[cfg] ssid      = %s\n", WIFI_SSID);
+    Serial.printf("[cfg] target IP = %s\n", settings::get().targetIp);
+    Serial.printf("[cfg] ssid      = %s\n", settings::get().wifiSsid);
+
+    // ---- 注册路由（STA 和 AP 两种模式都要用，先注册）----
+    gServer.on("/",       HTTP_GET,  handleRoot);
+    gServer.on("/wake",   HTTP_POST, handleWake);
+    gServer.on("/stats",  HTTP_GET,  handleStats);
+    gServer.on("/log",    HTTP_GET,  handleLog);
+    gServer.on("/dev",    HTTP_GET,  handleDev);
+    gServer.on("/config", HTTP_GET,  handleConfig);
+    gServer.on("/config", HTTP_POST, handleConfigSave);
+    gServer.on("/reboot", HTTP_GET,  handleReboot);
+    gServer.onNotFound(handleNotFound);
+
+    const char *ssid = settings::get().wifiSsid;
+
+    // ---- 没有配置 WiFi：直接进配网模式 ----
+    if (ssid[0] == 0 || strcmp(ssid, "YOUR_WIFI_SSID") == 0) {
+        Serial.println("[wifi] 没有配置 WiFi，进入配网模式");
+        startSetupAP();
+        return;
+    }
 
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    WiFi.begin(ssid, settings::get().wifiPass);
 
     Serial.print("[wifi] connecting");
     uint32_t start = millis();
@@ -870,65 +1143,68 @@ void setup() {
     }
     Serial.println();
 
-    if (WiFi.status() == WL_CONNECTED) {
-        Serial.printf("[wifi] OK  ip=%s  rssi=%d  ch=%d\n",
-                      WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
-        gUdp.begin(UDP_LISTEN_PORT);
-        Serial.printf("[udp]  listening on %u\n", UDP_LISTEN_PORT);
-
-#if MQTT_ENABLED
-        // 远程唤醒：订阅 MQTT 主题。
-        // 这里只做初始化，真正的连接在 loop 里（非阻塞重连）。
-        mqttwake::begin(onMqttWake);
-        Serial.printf("[mqtt] %s:%u  topic=%s\n", MQTT_HOST, MQTT_PORT, MQTT_TOPIC);
-#endif
-
-#if NTFY_ENABLED
-        // 远程唤醒：ntfy 通道，给 iOS 快捷指令用（HTTP 轮询）
-        ntfywake::begin(onNtfyWake);
-        Serial.printf("[ntfy] https://%s/%s\n", NTFY_HOST, NTFY_TOPIC);
-#endif
-
-        gServer.on("/",       HTTP_GET,  handleRoot);
-        gServer.on("/wake",   HTTP_POST, handleWake);
-        gServer.on("/stats",  HTTP_GET,  handleStats);
-        gServer.on("/log",    HTTP_GET,  handleLog);
-        gServer.on("/dev",    HTTP_GET,  handleDev);
-        gServer.onNotFound(handleNotFound);
-        gServer.begin();
-        Serial.println();
-        Serial.println("=================================================");
-        Serial.printf("  浏览器打开:  http://%s/\n", WiFi.localIP().toString().c_str());
-        Serial.println("=================================================");
-        logEvent("boot ok ip=%s rssi=%d", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    } else {
-        Serial.println("[wifi] FAILED");
-        Serial.println("       检查 SSID 是否为 2.4G、密码是否正确");
-        logEvent("boot: wifi FAILED");
+    if (WiFi.status() != WL_CONNECTED) {
+        // 连不上也进配网模式 —— 这样密码填错了还能救回来
+        Serial.println("[wifi] FAILED，进入配网模式");
+        startSetupAP();
+        return;
     }
 
+    Serial.printf("[wifi] OK  ip=%s  rssi=%d  ch=%d\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
+    gUdp.begin(settings::get().udpPort);
+    Serial.printf("[udp]  listening on %u\n", settings::get().udpPort);
+
+    // 远程唤醒：订阅 MQTT 主题。
+    // 这里只做初始化，真正的连接在 loop 里（非阻塞重连）。
+    mqttwake::begin(onMqttWake);
+    if (settings::get().mqttEnabled) {
+        Serial.printf("[mqtt] %s:%u  topic=%s\n",
+                      settings::get().mqttHost, settings::get().mqttPort,
+                      settings::get().mqttTopic);
+    }
+
+    // 远程唤醒：ntfy 通道，给 iOS 快捷指令用（HTTP 轮询）
+    ntfywake::begin(onNtfyWake);
+    if (settings::get().ntfyEnabled) {
+        Serial.printf("[ntfy] https://%s/%s\n",
+                      settings::get().ntfyHost, settings::get().ntfyTopic);
+    }
+
+    gServer.begin();
     Serial.println();
-    Serial.println("触发：网页按钮 / 串口 wake / UDP 9329 / BOOT 键");
+    Serial.println("=================================================");
+    Serial.printf("  浏览器打开:  http://%s/\n", WiFi.localIP().toString().c_str());
+    Serial.printf("  首次配置:    http://%s/config\n", WiFi.localIP().toString().c_str());
+    Serial.println("=================================================");
+    logEvent("boot ok ip=%s rssi=%d", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+
+    Serial.println();
+    Serial.println("触发：网页按钮 / 串口 wake / UDP / BOOT 键 / 远程消息");
     Serial.println("[ready]");
 }
-
 // ============================================================ loop
 void loop() {
     pollSerial();
-    gServer.handleClient();   // 必须优先、频繁调用，否则网页拿不到进度
+    gServer.handleClient();   // 配网模式下也要响应，否则用户打不开配置页
+
+    // 配网模式下不做业务逻辑：没有 WiFi、没有目标配置，
+    // 发包和探测都是空转，还会让页面看起来"有数据"，误导用户。
+    if (WiFi.getMode() == WIFI_AP) {
+        delay(5);
+        return;
+    }
 
     // ---- 远程唤醒（MQTT 推送）----
     // 非阻塞：断线时只在重试间隔到了才尝试连接，不会拖慢上面的 handleClient
-    if (MQTT_ENABLED) mqttwake::poll();
+    mqttwake::poll();
 
-#if NTFY_ENABLED
     // ---- 远程唤醒（ntfy 轮询，给 iOS 快捷指令）----
     // 必须传 g_job.active：发包期间跳过轮询。
     // HTTPClient::GET() 是同步阻塞的（TLS + 等响应最坏 4 秒），
     // 如果让它插进发包过程，会把 52 包的节奏从 1.3 秒拖到 50 秒以上。
     // 实测踩过这个坑，别改掉 busy 参数。
     ntfywake::poll(g_job.active);
-#endif
 
     // ---- 处理新的唤醒请求（在 HTTP 回调之外做，避免阻塞响应）----
     if (g_pendingStart) {

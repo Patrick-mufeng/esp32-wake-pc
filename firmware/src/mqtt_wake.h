@@ -61,12 +61,13 @@ static uint8_t  s_pingMisses    = 0;
 
 void begin(WakeHandler handler) {
     s_onWake = handler;
-    s_mqtt.setServer(MQTT_HOST, MQTT_PORT);
+    settings::Data &c = settings::get();
+    s_mqtt.setServer(c.mqttHost, c.mqttPort);
     s_mqtt.setKeepAlive(30);      // 30 秒心跳，比默认 15 秒宽松但比 60 秒更积极
     s_mqtt.setSocketTimeout(3);   // socket 读超时 3 秒，别用默认的 15 秒
 
     // 心跳主题 = 主主题 + "/hb"。用它做应用层探活。
-    snprintf(s_pingTopic, sizeof(s_pingTopic), "%s/hb", MQTT_TOPIC);
+    snprintf(s_pingTopic, sizeof(s_pingTopic), "%s/hb", c.mqttTopic);
 
     s_mqtt.setCallback([](char *topic, uint8_t *payload, unsigned int len) {
         // 心跳消息：只知道收到了，不需要处理
@@ -91,13 +92,13 @@ void begin(WakeHandler handler) {
         s_msgCount++;
 
         // 校验：内容里必须含 token
-        if (strstr(p, MQTT_TOKEN) == nullptr) {
+        if (strstr(p, settings::get().mqttToken) == nullptr) {
             Serial.printf("[mqtt] reject (no token): \"%s\"\n", p);
             return;
         }
 
         // 支持在消息里带 "for=20" 指定循环秒数
-        uint16_t loopSec = MQTT_DEFAULT_LOOP;
+        uint16_t loopSec = 0;
         const char *fp = strstr(p, "for=");
         if (fp) {
             int v = atoi(fp + 4);
@@ -113,7 +114,8 @@ void begin(WakeHandler handler) {
 
 // 每 loop 调一次。非阻塞：连不上就等下一轮。
 void poll() {
-    if (!MQTT_ENABLED || !s_started) return;
+    if (!s_started) return;
+    if (!settings::get().mqttEnabled) return;
 
     // WiFi 没连上时不要尝试 MQTT，否则会卡住
     if (WiFi.status() != WL_CONNECTED) {
@@ -130,6 +132,7 @@ void poll() {
     }
 
     const uint32_t now = millis();
+    settings::Data &c = settings::get();
 
     // ---- 半开连接检测（这是最容易被忽略的坑）----
     //
@@ -196,10 +199,10 @@ void poll() {
         // 注意：connect() 在这里可能阻塞几百毫秒到几秒。
         // 为了不拖死网页，只在「到了重试间隔」时才进来一次，
         // 而且 WiFi 必须已连接。
-        Serial.printf("[mqtt] connecting %s:%u ...\n", MQTT_HOST, MQTT_PORT);
+        Serial.printf("[mqtt] connecting %s:%u ...\n", c.mqttHost, c.mqttPort);
 
         // 空用户名/密码：公共 broker 不需要认证
-        bool ok = s_mqtt.connect(MQTT_CLIENT_ID, nullptr, nullptr,
+        bool ok = s_mqtt.connect("esp32-wake-bridge", nullptr, nullptr,
                                  nullptr, 0, false, nullptr, true);
         if (ok) {
             s_connected  = true;
@@ -209,9 +212,9 @@ void poll() {
             s_pingAcked  = false;
             s_pingMisses = 0;
             Serial.printf("[mqtt] connected, subscribing %s + %s\n",
-                          MQTT_TOPIC, s_pingTopic);
+                          c.mqttTopic, s_pingTopic);
             // 订阅唤醒主题，以及心跳主题（用来确认连接是双向通的）
-            s_mqtt.subscribe(MQTT_TOPIC, 1);
+            s_mqtt.subscribe(c.mqttTopic, 1);
             s_mqtt.subscribe(s_pingTopic, 0);
         } else {
             Serial.printf("[mqtt] connect failed rc=%d\n", s_mqtt.state());

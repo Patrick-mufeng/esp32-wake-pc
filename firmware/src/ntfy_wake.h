@@ -91,18 +91,22 @@ static bool parseField(const char *json, const char *key, char *out, size_t outL
 // 所以：发包优先，轮询让路。
 void poll(bool busy) {
     if (!s_started) return;
+    if (!settings::get().ntfyEnabled) return;
     if (busy) return;                         // 发包期间绝不抢占
     if (WiFi.status() != WL_CONNECTED) return;
+    // 话题没配就别发请求了
+    if (settings::get().ntfyTopic[0] == 0) return;
 
     const uint32_t now = millis();
     if (s_lastPollMs != 0 && (now - s_lastPollMs) < NTFY_POLL_MS) return;
     s_lastPollMs = now;
 
     // 用 URL 里的 since= 限制只取最近的消息，减少流量。
-    // since=10s 表示只要最近 10 秒内的（覆盖一个轮询周期足够）。
-    char url[220];
+    // since=15s 覆盖一个轮询周期绰绰有余。
+    settings::Data &c = settings::get();
+    char url[240];
     snprintf(url, sizeof(url), "https://%s/%s/json?poll=1&since=15s",
-             NTFY_HOST, NTFY_TOPIC);
+             c.ntfyHost, c.ntfyTopic);
 
     WiFiClientSecure client;
     client.setInsecure();          // 不校验证书，省 RAM（公共只读消息，风险可接受）
@@ -159,8 +163,8 @@ void poll(bool busy) {
                     snprintf(s_lastId, sizeof(s_lastId), "%s", id);
 
                     // 校验 token（同 MQTT 一样的规则：内容里必须包含）
-                    if (strstr(msg, NTFY_TOKEN) != nullptr) {
-                        uint16_t loopSec = NTFY_DEFAULT_LOOP;
+                    if (strstr(msg, c.ntfyToken) != nullptr) {
+                        uint16_t loopSec = 0;
                         const char *fp = strstr(msg, "for=");
                         if (fp) {
                             int v = atoi(fp + 4);
